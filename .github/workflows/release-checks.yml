@@ -43,3 +43,5 @@ jobs:
         run: |
           hf download TomLjm/MUGen-VR-AnyFlow-Conditioner --local-dir checkpoints/conditioner
           python scripts/infer/check_conditioner.py --checkpoint checkpoints/conditioner
+      - name: Validate the public Hub file list and preview page updates
+        run: python scripts/release/sync_hf.py

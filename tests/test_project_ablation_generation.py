@@ -93,3 +93,45 @@ def test_release_scale_and_legacy_checkpoint_option(monkeypatch):
         assert args.checkpoint == "release"
         assert args.condition_scale == 0.05
         assert not args.enable_token_lora
+
+
+def test_ablation_uses_sharded_conditioner_without_loading_lora(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from PIL import Image
+    from safetensors.torch import save_file
+
+    from mugen.data import feature_store
+    from mugen.generation.checkpoints import INDEX_FILE
+    from mugen.generation.conditioner import MultimodalConditioner
+
+    # Any LoRA call on this minimal pipeline would fail.
+    backend = SimpleNamespace(pipeline=object(), device=torch.device("cpu"))
+    monkeypatch.setattr(MODULE, "AnyFlowVideoGenerator", lambda **kwargs: backend)
+    dims = {"text": 8, "image": 8, "audio": 8, "reference": 8}
+    model = MultimodalConditioner(dims, hidden_dim=8, generator_dim=16, temporal_audio_dim=16)
+    state = model.state_dict()
+    filename = "conditioner.safetensors"
+    save_file(state, tmp_path / filename)
+    (tmp_path / INDEX_FILE).write_text(
+        json.dumps({"weight_map": {key: filename for key in state}}), encoding="utf-8"
+    )
+    records = [
+        {"sample_id": "test:a", "split": "test", "caption": "held out"},
+        {"sample_id": "train:b", "split": "train", "caption": "reference"},
+    ]
+    tensors = {name: torch.randn(2, 8) for name in ("text", "image", "audio", "video")}
+    tensors["audio_temporal"] = torch.randn(2, 16)
+    monkeypatch.setattr(feature_store, "load_feature_store", lambda path: (tensors, records, {}))
+    args = SimpleNamespace(
+        feature_store=tmp_path, checkpoint=tmp_path, enable_token_lora=False,
+        top_k=3, model="test", frames=25, height=256, width=448, steps=4,
+    )
+    image = tmp_path / "frame.png"
+    Image.new("RGB", (4, 4)).save(image)
+    generator = MODULE.AblationGenerator(args)
+    bundles, references = generator.conditions({**records[0], "image_path": image})
+    assert references == [{"sample_id": "train:b", "caption": "reference"}]
+    assert bundles["B0"].condition_tokens is None
+    assert bundles["B3"].condition_tokens.shape == (1, 15, 16)
