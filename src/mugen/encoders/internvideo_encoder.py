@@ -141,16 +141,34 @@ class InternVideoEncoder(BaseEncoderWrapper):
         return vision_encoder.to(self.device).eval()
 
     def _frames(self, path: str | Path) -> torch.Tensor:
-        decoded = []
+        # Keep only the requested RGB frames, even for a long high-resolution upload.
         with av.open(str(path)) as container:
-            for frame in container.decode(video=0):
-                decoded.append(frame.to_rgb().to_ndarray())
-        if not decoded:
-            raise ValueError(f"no video frames decoded: {path}")
-        indices = np.linspace(0, len(decoded) - 1, self.num_frames).astype(int)
+            count = container.streams.video[0].frames
+        selected = {}
+        for _ in range(2):
+            if count < 1:
+                with av.open(str(path)) as container:
+                    count = sum(1 for _ in container.decode(video=0))
+                if count < 1:
+                    raise ValueError(f"no video frames decoded: {path}")
+            indices = np.linspace(0, count - 1, self.num_frames).astype(int)
+            wanted = set(indices.tolist())
+            selected.clear()
+            actual = 0
+            with av.open(str(path)) as container:
+                for i, frame in enumerate(container.decode(video=0)):
+                    if i in wanted:
+                        selected[i] = frame.to_rgb().to_ndarray()
+                    actual += 1
+            if count == actual:
+                break
+            # Some containers report an inaccurate stream frame count.
+            count = actual
+        else:
+            raise ValueError(f"inconsistent video frame count: {path}")
         frames = []
         for index in indices:
-            frame = torch.from_numpy(decoded[index]).permute(2, 0, 1).float().div(255.0)
+            frame = torch.from_numpy(selected[index]).permute(2, 0, 1).float().div(255.0)
             frame = F.interpolate(
                 frame.unsqueeze(0), size=(self.image_size, self.image_size), mode="bilinear", align_corners=False
             ).squeeze(0)

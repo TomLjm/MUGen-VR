@@ -74,10 +74,22 @@ python scripts/demo/gradio_app.py \
   --seed 42 --output-dir outputs/violin
 ```
 
-The output directory contains `baseline.mp4`, `mugen.mp4` and `generation.json`
-with reference captions, scores, gate weights and timing. To use the interactive
-demo, install `pip install -e '.[serving]'` and pass only `--checkpoint` and
-`--feature-store` to the same script.
+The demo saves two silent renders, a labeled `comparison.mp4` and `generation.json`.
+The preview plays the supplied audio, trimmed or padded to the generated duration.
+Omit audio for a silent preview. Use a fresh output directory per run.
+
+For a custom reference, pass `--video inputs/reference.mp4` and
+`--internvideo-checkpoint "$INTERNVIDEO_CKPT"`. The clip replaces gallery retrieval.
+If the image is omitted, both renders start with the clip's first frame.
+Use `--audio-from-video` instead of `--audio` to condition on its soundtrack.
+A custom clip contributes a pooled video embedding. A gallery is optional.
+
+With the serving extra installed, start the loopback-only Gradio app with
+`python scripts/demo/launch.py --assets ~/MUGen-VR --port 7860` in the new checkout.
+The asset root contains the old weights, gallery and upstream source trees.
+Use `--check` for resource discovery, `--example` for a real validation pair,
+`--probe` for the CPU probe or `--pilot` for the eight single-query controls.
+See [custom inputs and port forwarding](README.zh-CN.md#用自己的素材生成对比视频).
 
 [Batch evaluation and training](docs/experiments.md#generate-the-evaluation-pairs)
 cover the dataset manifests, temporal audio features, frozen inference, optional
