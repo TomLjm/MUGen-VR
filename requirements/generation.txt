@@ -1,4 +1,7 @@
 -r base.txt
-diffusers>=0.21
-xformers>=0.0.20
+diffusers==0.39.0
+imageio[ffmpeg]>=2.34
+sentencepiece>=0.2
+ftfy>=6
+peft>=0.12
 open-clip-torch>=2.20

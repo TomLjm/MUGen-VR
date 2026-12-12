@@ -39,6 +39,7 @@ def select_cases(manifest, baseline_path, mugen_path, count=8):
                 "pair_id": row["pair_id"],
                 "caption": row["caption"],
                 "generation_seed": row["generation_seed"],
+                "selection": "Selected by largest increase in subject consistency.",
                 "subject_consistency_change": mugen[video_id] - baseline[video_id],
             }
         )

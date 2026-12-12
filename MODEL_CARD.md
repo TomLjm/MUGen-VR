@@ -1,57 +1,74 @@
 ---
-library_name: diffusers
 license: other
 license_name: mit-code-with-noncommercial-upstream-weight-restrictions
 base_model: nvidia/AnyFlow-FAR-Wan2.1-1.3B-Diffusers
+base_model_relation: adapter
 pipeline_tag: image-to-video
 tags:
   - multimodal
   - video-generation
   - retrieval
+  - adapter
 ---
 
 # MUGen-VR AnyFlow Conditioner
 
-MUGen-VR adds a trainable multimodal condition path to a frozen AnyFlow-FAR backbone.
-ImageBind encodes text, image, and audio inputs; InternVideo2 encodes videos and retrieved
-references. Three fusion tokens, four reference tokens, and eight temporal audio tokens
-are projected into the 4096-dimensional UMT5 space and appended to `prompt_embeds`.
+[Source and setup](https://github.com/TomLjm/MUGen-VR) · [Video comparisons](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation) · [Per-video scores](https://github.com/TomLjm/MUGen-VR/blob/main/hf_space/pairs.csv)
 
-## Files
+This repository contains the **32.8M-parameter conditioner** for frozen AnyFlow-FAR.
+Load the directory with MUGen-VR's `load_conditioner` helper. The generation script
+loads the NVIDIA backbone separately. The public profile uses three retrieved
+videos, four reference tokens, three fusion tokens, eight temporal audio tokens
+and condition scale 0.05. LoRA is disabled.
 
-The release contains only project-owned lightweight artifacts:
+## Check the weights on CPU
 
-- Fusion, Reference Adapter, condition projector, and modality/type embeddings.
-- Sharded safetensors weights with a standard tensor-to-shard index.
-- Sanitized training configuration, evaluation metadata, and checksums.
+```bash
+git clone https://github.com/TomLjm/MUGen-VR.git
+cd MUGen-VR
+python -m pip install torch numpy safetensors huggingface_hub
+hf download TomLjm/MUGen-VR-AnyFlow-Conditioner --local-dir checkpoints/conditioner
+PYTHONPATH=src python scripts/infer/check_conditioner.py --checkpoint checkpoints/conditioner
+```
 
-It excludes AnyFlow, ImageBind, and InternVideo2 weights, MSR-VTT media, cached features,
-and optimizer state. These dependencies must be obtained under their upstream terms.
+This uses synthetic inputs and the real weight shards. Expect 15 tokens of width 4096.
 
-## Targeted Consistency Evaluation
+## Generate a pair on a CUDA GPU
 
-The fixed evaluation uses 40 held-out samples with generation seed 42. Condition scale
-`0.05` was selected on a separate validation split.
+Complete [GPU setup and reference indexing](https://github.com/TomLjm/MUGen-VR/blob/main/docs/experiments.md#prepare-a-local-gallery)
+first. Replace the input paths with your own files.
 
-| Metric | Frozen AnyFlow | MUGen-VR | Change |
-|---|---:|---:|---:|
-| Subject consistency | 0.88328 | **0.88596** | **+0.00268** |
-| Motion smoothness | 0.98201 | **0.98248** | **+0.00046** |
-| Temporal flickering | 0.96963 | **0.96978** | **+0.00014** |
+```bash
+python scripts/demo/gradio_app.py \
+  --checkpoint checkpoints/conditioner \
+  --feature-store cache/features/msrvtt-real-temporal-v2 \
+  --prompt "A violinist plays on stage" \
+  --image inputs/first.jpg --audio inputs/music.wav \
+  --seed 42 --output-dir outputs/violin
+```
 
-MUGen-VR reduces subject-consistency error by `2.29%` relative to the frozen backbone
-and improves both reported temporal-consistency dimensions.
+The script writes a frozen baseline, a conditioned video and retrieval metadata.
+Audio contributes to the visual tokens. Both MP4s are silent.
 
-## Scope
+## Paired evaluation
 
-- AnyFlow is restricted to non-commercial use under NVIDIA NSCLv1.
-- ImageBind is governed by non-commercial research terms.
-- Audio conditions influence video tokens but do not create an output soundtrack.
-- Retrieval requires a separately licensed reference gallery.
-- Results are specific to the released checkpoint and evaluation subset.
+On 40 held-out MSR-VTT inputs at generation seed 42, three consistency means
+rose slightly and two quality means fell. All five paired 95% intervals include
+zero. The gallery shows the eight largest subject-consistency increases.
+The [protocol](https://github.com/TomLjm/MUGen-VR/blob/main/docs/experiments.md) describes the bootstrap analysis.
 
-## References
+| VBench dimension | AnyFlow | MUGen-VR | Mean Δ | 95% CI for Δ | Improved |
+|---|---:|---:|---:|---:|---:|
+| Subject consistency | 0.88328 | 0.88596 | +0.00268 | [-0.00577, +0.01137] | 22/40 |
+| Motion smoothness | 0.98201 | 0.98248 | +0.00046 | [-0.00039, +0.00129] | 25/40 |
+| Temporal flickering | 0.96963 | 0.96978 | +0.00014 | [-0.00097, +0.00125] | 21/40 |
+| Aesthetic quality | 0.46403 | 0.45944 | -0.00458 | [-0.01705, +0.00548] | 18/40 |
+| Imaging quality | 0.54485 | 0.53668 | -0.00817 | [-0.01868, +0.00275] | 18/40 |
 
-Please cite AnyFlow, ImageBind, InternVideo2, MSR-VTT, and VBench as applicable. Source
-versions and license notes are recorded in `THIRD_PARTY_NOTICES.md` and
-`docs/third_party_commits.md` in the GitHub repository.
+## Files and use
+
+The 20 safetensors shards, index, `mugen_config.json`, `evaluation.json` and
+`MANIFEST.json` describe the release. Obtain AnyFlow, ImageBind, InternVideo2
+and reference media separately. Project code is MIT licensed. AnyFlow and
+ImageBind carry non-commercial restrictions. See the
+[upstream notices](https://github.com/TomLjm/MUGen-VR/blob/main/THIRD_PARTY_NOTICES.md).

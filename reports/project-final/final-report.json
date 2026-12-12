@@ -1,31 +1,69 @@
 {
-  "schema_version": 1,
-  "title": "Targeted Consistency Evaluation",
+  "schema_version": 2,
+  "title": "Paired MSR-VTT evaluation",
   "protocol": {
     "samples": 40,
     "generation_seed": 42,
     "backbone": "frozen AnyFlow-FAR 1.3B",
-    "condition_scale": 0.05
+    "condition_scale": 0.05,
+    "bootstrap": {
+      "unit": "video_id",
+      "method": "paired percentile",
+      "samples": 10000,
+      "confidence": 0.95,
+      "seed": 42
+    }
   },
   "metrics": [
     {
       "name": "subject_consistency",
       "baseline": 0.8832832113063583,
-      "mugen": 0.8859599555454527,
-      "absolute_change": 0.002676744239094364,
-      "relative_error_reduction": 0.022933669346577767
+      "mugen": 0.8859599555454528,
+      "absolute_change": 0.0026767442390943502,
+      "ci_lower": -0.00577319813814635,
+      "ci_upper": 0.011366851038183082,
+      "improved": 22,
+      "tied": 0
     },
     {
       "name": "motion_smoothness",
       "baseline": 0.9820145276399405,
-      "mugen": 0.9824786442015501,
-      "absolute_change": 0.00046411656160960657
+      "mugen": 0.98247864420155,
+      "absolute_change": 0.00046411656160944004,
+      "ci_lower": -0.00039077268031168373,
+      "ci_upper": 0.0012867083497556432,
+      "improved": 25,
+      "tied": 0
     },
     {
       "name": "temporal_flickering",
-      "baseline": 0.9696340364802118,
+      "baseline": 0.9696340364802116,
       "mugen": 0.9697767750305288,
-      "absolute_change": 0.0001427385503169898
+      "absolute_change": 0.00014273855031705918,
+      "ci_lower": -0.0009655665229348442,
+      "ci_upper": 0.0012475066737217195,
+      "improved": 21,
+      "tied": 0
+    },
+    {
+      "name": "aesthetic_quality",
+      "baseline": 0.46402765475213525,
+      "mugen": 0.4594436652958393,
+      "absolute_change": -0.004583989456295967,
+      "ci_lower": -0.017048463849350805,
+      "ci_upper": 0.005475238710641861,
+      "improved": 18,
+      "tied": 0
+    },
+    {
+      "name": "imaging_quality",
+      "baseline": 0.5448523719596863,
+      "mugen": 0.536682043209076,
+      "absolute_change": -0.008170328750610356,
+      "ci_lower": -0.018675180415153505,
+      "ci_upper": 0.0027520783138275068,
+      "improved": 18,
+      "tied": 0
     }
   ]
 }

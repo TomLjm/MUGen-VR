@@ -26,7 +26,8 @@ def main():
         target = root / name
         if not (target / ".git").exists():
             run("git", "clone", "--filter=blob:none", spec["url"], str(target))
-        run("git", "fetch", "--depth", "1", "origin", spec["commit"], cwd=target)
+        # Manifest revisions are abbreviated commit IDs, not remote ref names.
+        run("git", "fetch", "origin", cwd=target)
         run("git", "checkout", "--detach", spec["commit"], cwd=target)
 
 

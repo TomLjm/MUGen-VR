@@ -15,6 +15,7 @@ authors = [
 dependencies = [
     "torch>=2.0.0",
     "torchvision>=0.15.0",
+    "torchaudio>=2.0.0",
     "numpy>=1.24",
     "tqdm>=4.65",
     "pyyaml>=6.0",
@@ -48,11 +49,17 @@ internvideo = [
 ]
 imagebind = [
     "fairscale>=0.4",
+    "pytorchvideo>=0.1.5",
+    "iopath>=0.1",
+    "ftfy>=6",
+    "timm>=0.9",
 ]
 generation = [
-    "diffusers==0.35.1",
+    "diffusers==0.39.0",
+    "imageio[ffmpeg]>=2.34",
+    "sentencepiece>=0.2",
+    "ftfy>=6",
     "peft>=0.12",
-    "xformers>=0.0.20",
     "open-clip-torch>=2.20",
 ]
 evaluation = [

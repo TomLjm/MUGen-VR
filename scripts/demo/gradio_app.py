@@ -9,16 +9,12 @@ import tempfile
 import time
 from pathlib import Path
 
-import imageio.v3 as iio
 import torch
 import torch.nn.functional as F
 from PIL import Image
 
 from mugen.common.interfaces import ConditionBundle
-from mugen.data.feature_store import load_feature_store
-from mugen.encoders import ImageBindEncoder, TEMPORAL_AUDIO_DIM, extract_temporal_audio_features
-from mugen.generation.conditioner import MultimodalConditioner
-from mugen.generation.checkpoints import load_conditioner_state
+from mugen.generation.checkpoints import load_conditioner
 from mugen.generation.generators.anyflow_generator import AnyFlowVideoGenerator
 
 
@@ -32,6 +28,9 @@ def apply_condition_scale(bundle, scale):
 
 class MUGenDemo:
     def __init__(self, args):
+        from mugen.data.feature_store import load_feature_store
+        from mugen.encoders import ImageBindEncoder
+
         if not torch.cuda.is_available():
             raise RuntimeError("the full MUGen demo requires a CUDA GPU")
         self.args = args
@@ -44,28 +43,20 @@ class MUGenDemo:
             width=args.width,
             num_inference_steps=args.steps,
         )
-        dims = {name: int(self.tensors[name].shape[-1]) for name in ["text", "image", "audio"]}
-        dims["reference"] = int(self.tensors["video"].shape[-1])
-        generator_dim = int(self.generator.pipeline.text_encoder.config.d_model)
-        self.conditioner = MultimodalConditioner(
-            dims=dims,
-            hidden_dim=dims["reference"],
-            generator_dim=generator_dim,
-            num_reference_tokens=4,
-            temporal_audio_dim=TEMPORAL_AUDIO_DIM * 8,
-        ).to(self.generator.device)
-        self.conditioner.load_state_dict(
-            load_conditioner_state(args.checkpoint, device=self.generator.device)
-        )
-        self.conditioner.eval()
+        if self.generator.pipeline is None:
+            raise RuntimeError(f"AnyFlow could not load: {self.generator.load_error}")
+        self.conditioner = load_conditioner(args.checkpoint, self.generator.device)
+        indices = [i for i, row in enumerate(self.records) if row.get("split", "train") == "train"]
+        if not indices:
+            raise ValueError("the reference gallery requires at least one train row")
+        self.gallery = self.tensors["video"][indices].to(self.generator.device)
+        self.records = [self.records[i] for i in indices]
         if args.enable_lora:
             self.generator.pipeline.load_lora_weights(
                 args.checkpoint,
                 weight_name="pytorch_lora_weights.safetensors",
                 adapter_name="mugen",
             )
-        else:
-            self.generator.pipeline.disable_lora()
 
     def _features(self, text, image_path, audio_path):
         return {
@@ -79,7 +70,7 @@ class MUGenDemo:
         inputs = {name: (value.to(device), None) for name, value in embeddings.items()}
         with torch.no_grad():
             query = self.conditioner.fusion(inputs)
-        gallery = self.tensors["video"].to(device)
+        gallery = self.gallery
         scores = F.normalize(query.float(), dim=-1) @ F.normalize(gallery.float(), dim=-1).T
         values, indices = scores[0].topk(min(self.args.top_k, len(self.records)))
         references = gallery[indices].unsqueeze(0)
@@ -95,14 +86,18 @@ class MUGenDemo:
         ]
         return references, values.unsqueeze(0), metadata
 
-    @staticmethod
-    def _save_video(frames, prefix):
-        output = Path(tempfile.mkdtemp(prefix="mugen-demo-")) / f"{prefix}.mp4"
+    def _save_video(self, frames, prefix):
+        import imageio.v3 as iio
+
+        directory = getattr(self.args, "output_dir", None) or Path(tempfile.mkdtemp(prefix="mugen-demo-"))
+        output = directory / f"{prefix}.mp4"
         array = frames.permute(0, 2, 3, 1).mul(255).byte().numpy()
         iio.imwrite(output, array, fps=8, codec="libx264")
         return str(output)
 
     def generate(self, text, image_path, audio_path, seed):
+        from mugen.encoders import extract_temporal_audio_features
+
         if not text or not image_path or not audio_path:
             raise ValueError("text, image, and audio are required")
         image = Image.open(image_path).convert("RGB")
@@ -117,9 +112,11 @@ class MUGenDemo:
                 },
                 reference_embeddings=references,
                 reference_scores=scores,
-                temporal_audio_embeddings=extract_temporal_audio_features(audio_path)
-                .reshape(1, -1)
-                .to(self.generator.device),
+                temporal_audio_embeddings=(
+                    extract_temporal_audio_features(audio_path).reshape(1, -1).to(self.generator.device)
+                    if self.conditioner.num_temporal_audio_tokens
+                    else None
+                ),
             )
         full_bundle = apply_condition_scale(full_bundle, self.args.condition_scale)
         baseline_bundle = ConditionBundle(
@@ -128,7 +125,8 @@ class MUGenDemo:
             modality_mask={"text": True, "image": True, "audio": False, "reference": False},
         )
         torch.cuda.reset_peak_memory_stats()
-        self.generator.pipeline.disable_lora()
+        if self.args.enable_lora:
+            self.generator.pipeline.disable_lora()
         start = time.perf_counter()
         baseline = self.generator.generate(baseline_bundle, seed=int(seed))
         torch.cuda.synchronize()
@@ -151,10 +149,10 @@ class MUGenDemo:
             "condition_scale": float(self.args.condition_scale),
         }
         return (
-            self._save_video(baseline.video_frames, "b0-baseline"),
-            self._save_video(full.video_frames, "b3-full"),
+            self._save_video(baseline.video_frames, "baseline"),
+            self._save_video(full.video_frames, "mugen"),
             reference_metadata,
-            {"modalities": list(embeddings), "weights": gate_weights},
+            {"modalities": self.conditioner.modalities, "weights": gate_weights},
             runtime,
         )
 
@@ -176,11 +174,36 @@ def parse_args():
     parser.add_argument("--top-k", type=int, default=3)
     parser.add_argument("--condition-scale", type=float, default=0.05)
     parser.add_argument("--port", type=int, default=7860)
-    return parser.parse_args()
+    parser.add_argument("--prompt")
+    parser.add_argument("--image", type=Path)
+    parser.add_argument("--audio", type=Path)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--output-dir", type=Path)
+    args = parser.parse_args()
+    inputs = (args.prompt, args.image, args.audio, args.output_dir)
+    if any(inputs) and not all(inputs):
+        parser.error("batch mode requires --prompt, --image, --audio and --output-dir")
+    if args.top_k < 1:
+        parser.error("--top-k must be positive")
+    return args
 
 
 def main():
     args = parse_args()
+    if args.output_dir:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        backend = MUGenDemo(args)
+        baseline, mugen, refs, gates, runtime = backend.generate(
+            args.prompt, args.image, args.audio, args.seed
+        )
+        metadata = {
+            "prompt": args.prompt, "baseline": baseline, "mugen": mugen,
+            "references": refs, "gates": gates, "runtime": runtime,
+        }
+        output = args.output_dir / "generation.json"
+        output.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(output)
+        return
     try:
         import gradio as gr
     except ImportError as exc:

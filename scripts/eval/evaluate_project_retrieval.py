@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from mugen.data.feature_store import load_feature_store
 from mugen.data.manifest import read_jsonl
 from mugen.evaluation.custom_metrics import CustomMetrics
-from mugen.generation.conditioner import MultimodalConditioner
+from mugen.generation.checkpoints import load_conditioner
 
 
 def retrieve_train_references(query, train_gallery, top_k):
@@ -46,13 +46,7 @@ def main():
     train_indices = [index for index, row in enumerate(records) if row["split"] == "train"]
     train_gallery = tensors["video"][train_indices].to(device)
     target_gallery = tensors["video"][eval_indices].to(device)
-    dims = {name: int(tensors[name].shape[-1]) for name in ["text", "image", "audio"]}
-    dims["reference"] = int(tensors["video"].shape[-1])
-    conditioner = MultimodalConditioner(dims=dims, hidden_dim=dims["reference"])
-    conditioner.load_state_dict(
-        torch.load(args.conditioner_checkpoint, map_location="cpu", weights_only=True)
-    )
-    conditioner = conditioner.to(device).eval()
+    conditioner = load_conditioner(args.conditioner_checkpoint, device)
     b2_queries, b3_queries = [], []
     with torch.no_grad():
         for index in eval_indices:

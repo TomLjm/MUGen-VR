@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 
 from mugen.data.manifest import read_jsonl, write_jsonl
@@ -57,10 +58,20 @@ def main():
     parser.add_argument("--output", default="data/msrvtt/project_eval_40.jsonl")
     parser.add_argument("--case-output", default="data/msrvtt/project_cases_8.jsonl")
     parser.add_argument("--samples", type=int, default=40)
+    parser.add_argument("--pairs-csv", help="Restrict candidates to the exact published video IDs.")
     parser.add_argument("--cases", type=int, default=8)
     parser.add_argument("--generation-seed", type=int, default=42)
     args = parser.parse_args()
-    selected = select_rows(read_jsonl(args.media_manifest), args.samples, args.generation_seed)
+    rows = read_jsonl(args.media_manifest)
+    if args.pairs_csv:
+        with open(args.pairs_csv, encoding="utf-8", newline="") as handle:
+            video_ids = {row["video_id"] for row in csv.DictReader(handle)}
+        rows = [row for row in rows if row["video_id"] in video_ids]
+        valid = [row["video_id"] for row in rows if row.get("status") == "ok" and row["split"] == "test"]
+        missing = sorted(video_ids - set(valid))
+        if missing or len(valid) != args.samples or len(valid) != len(video_ids):
+            raise ValueError(f"expected {args.samples} unique matched test videos, missing: {missing}")
+    selected = select_rows(rows, args.samples, args.generation_seed)
     cases = select_cases(selected, args.cases)
     write_jsonl(selected, args.output)
     write_jsonl(cases, args.case_output)

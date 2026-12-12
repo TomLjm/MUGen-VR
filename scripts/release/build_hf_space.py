@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import shutil
 from pathlib import Path
 
 import numpy as np
+
+from mugen.evaluation.paired_report import validate_report
 
 
 def load_jsonl(paths):
@@ -33,8 +36,6 @@ def build_space(ablation_rows, report, cases, output_dir, existing_results):
     output_dir = Path(output_dir)
     assets = output_dir / "assets"
     assets.mkdir(parents=True, exist_ok=True)
-    for stale_video in assets.glob("*.mp4"):
-        stale_video.unlink()
     by_key = {(str(row["pair_id"]), row["variant"]): row for row in ablation_rows}
     built_cases = []
     for case in cases:
@@ -58,11 +59,19 @@ def build_space(ablation_rows, report, cases, output_dir, existing_results):
                 "b0_seconds": b0["metrics"]["latency_seconds"],
                 "b3_seconds": b3["metrics"]["latency_seconds"],
                 "references": [item["sample_id"] for item in b3.get("references", [])],
+                "reference_captions": {
+                    item["sample_id"]: item["caption"]
+                    for item in b3.get("references", []) if item.get("caption")
+                },
                 "gates": summarize_gates(b3.get("gates")),
-                "note": "Fixed held-out pair; identical generation seed.",
+                "note": case.get("selection", "Fixed held-out pair."),
                 "subject_consistency_change": case.get("subject_consistency_change"),
             }
         )
+    active = {case[key] for case in built_cases for key in ("b0_video", "b3_video")}
+    for stale_video in assets.glob("*.mp4"):
+        if stale_video.relative_to(output_dir).as_posix() not in active:
+            stale_video.unlink()
     payload = {
         **existing_results,
         "status": "held-out-evaluation-complete",
@@ -81,20 +90,30 @@ def parse_args():
     parser.add_argument("--ablation-input", nargs="+", required=True)
     parser.add_argument("--final-report", required=True)
     parser.add_argument("--case-manifest", required=True)
+    parser.add_argument("--pairs-csv", type=Path, help="Defaults to pairs.csv in the Space directory.")
     parser.add_argument("--output-dir", default="hf_space")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+
     output_dir = Path(args.output_dir)
+    report = json.loads(Path(args.final_report).read_text(encoding="utf-8"))
+    source = args.pairs_csv or output_dir / "pairs.csv"
+    with source.open(encoding="utf-8", newline="") as handle:
+        validate_report(list(csv.DictReader(handle)), report)
+    results_path = output_dir / "results.json"
     payload = build_space(
         load_jsonl(args.ablation_input),
-        json.loads(Path(args.final_report).read_text(encoding="utf-8")),
+        report,
         load_jsonl([args.case_manifest]),
         output_dir,
-        json.loads((output_dir / "results.json").read_text(encoding="utf-8")),
+        json.loads(results_path.read_text(encoding="utf-8")) if results_path.exists() else {},
     )
+    target = output_dir / "pairs.csv"
+    if source.resolve() != target.resolve():
+        shutil.copy2(source, target)
     print(json.dumps({"output": str(output_dir), "cases": len(payload["cases"])}))
 
 

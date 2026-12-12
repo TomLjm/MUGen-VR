@@ -8,15 +8,13 @@ import json
 import time
 from pathlib import Path
 
-import imageio.v3 as iio
 import torch
 import torch.nn.functional as F
 from PIL import Image
 
 from mugen.common.interfaces import ConditionBundle
-from mugen.data.feature_store import load_feature_store
 from mugen.data.manifest import read_jsonl
-from mugen.generation.conditioner import MultimodalConditioner
+from mugen.generation.checkpoints import load_conditioner
 from mugen.generation.generators.anyflow_generator import AnyFlowVideoGenerator
 
 
@@ -56,6 +54,8 @@ def rewrite_prompt(caption, references):
 
 
 def save_video(frames, path, fps=8):
+    import imageio.v3 as iio
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     array = frames.permute(0, 2, 3, 1).mul(255).byte().numpy()
@@ -90,6 +90,8 @@ def shifted_condition_row(rows, index, offset):
 
 class AblationGenerator:
     def __init__(self, args):
+        from mugen.data.feature_store import load_feature_store
+
         self.args = args
         self.tensors, self.records, self.feature_manifest = load_feature_store(args.feature_store)
         self.by_sample_id = {row["sample_id"]: index for index, row in enumerate(self.records)}
@@ -100,29 +102,23 @@ class AblationGenerator:
             width=args.width,
             num_inference_steps=args.steps,
         )
-        dims = {name: int(self.tensors[name].shape[-1]) for name in ["text", "image", "audio"]}
-        dims["reference"] = int(self.tensors["video"].shape[-1])
-        self.conditioner = MultimodalConditioner(
-            dims=dims,
-            hidden_dim=dims["reference"],
-            generator_dim=int(self.generator.pipeline.text_encoder.config.d_model),
-            num_reference_tokens=4,
-            temporal_audio_dim=(
-                int(self.tensors["audio_temporal"].shape[-1])
-                if "audio_temporal" in self.tensors
-                else None
-            ),
-        ).to(self.generator.device)
-        checkpoint = Path(args.lora_checkpoint)
-        self.conditioner.load_state_dict(
-            torch.load(checkpoint / "conditioner.pt", map_location=self.generator.device, weights_only=True)
-        )
-        self.conditioner.eval()
-        self.generator.pipeline.load_lora_weights(
-            checkpoint,
-            weight_name="pytorch_lora_weights.safetensors",
-            adapter_name="mugen",
-        )
+        if self.generator.pipeline is None:
+            raise RuntimeError(f"AnyFlow could not load: {self.generator.load_error}")
+        self.conditioner = load_conditioner(args.checkpoint, self.generator.device)
+        if self.conditioner.num_temporal_audio_tokens and "audio_temporal" not in self.tensors:
+            raise ValueError("Run augment_temporal_audio_features.py and use its output store.")
+        if args.enable_token_lora:
+            self.generator.pipeline.load_lora_weights(
+                args.checkpoint,
+                weight_name="pytorch_lora_weights.safetensors",
+                adapter_name="mugen",
+            )
+        self.gallery_indices = [
+            i for i, record in enumerate(self.records) if record["split"] == "train"
+        ]
+        if not self.gallery_indices:
+            raise ValueError("the reference gallery requires at least one train row")
+        self.gallery = self.tensors["video"][self.gallery_indices].to(self.generator.device)
 
     def conditions(self, row, condition_row=None):
         condition_row = condition_row or row
@@ -143,10 +139,6 @@ class AblationGenerator:
             name: self.tensors[name][condition_index].unsqueeze(0).to(device)
             for name in ["text", "image", "audio"]
         }
-        gallery_indices = [
-            gallery_index for gallery_index, record in enumerate(self.records) if record["split"] == "train"
-        ]
-        gallery = self.tensors["video"][gallery_indices].to(device)
         image = Image.open(row["image_path"]).convert("RGB")
         with torch.no_grad():
             full_embeddings = {**embeddings, "audio": source_embeddings["audio"]}
@@ -156,10 +148,10 @@ class AblationGenerator:
                 modality_embeddings=full_embeddings,
                 temporal_audio_embeddings=(
                     self.tensors["audio_temporal"][condition_index].unsqueeze(0).to(device)
-                    if "audio_temporal" in self.tensors
+                    if self.conditioner.num_temporal_audio_tokens
                     else None
                 ),
-                reference_gallery=gallery,
+                reference_gallery=self.gallery,
                 retrieval_modality_embeddings=source_embeddings,
                 reference_top_k=self.args.top_k,
                 reference_exclude_indices=torch.tensor([-1], device=device),
@@ -181,8 +173,8 @@ class AblationGenerator:
         if isinstance(retrieved, torch.Tensor):
             reference_metadata = [
                 {
-                    "sample_id": self.records[gallery_indices[int(reference_index)]]["sample_id"],
-                    "caption": self.records[gallery_indices[int(reference_index)]]["caption"],
+                    "sample_id": self.records[self.gallery_indices[int(reference_index)]]["sample_id"],
+                    "caption": self.records[self.gallery_indices[int(reference_index)]]["caption"],
                 }
                 for reference_index in retrieved[0]
             ]
@@ -200,7 +192,7 @@ class AblationGenerator:
         lora_enabled = variant_uses_lora(variant, self.args.enable_token_lora)
         if lora_enabled:
             self.generator.pipeline.enable_lora()
-        else:
+        elif self.args.enable_token_lora:
             self.generator.pipeline.disable_lora()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
@@ -242,7 +234,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Generate fixed MUGen B0-B3 ablations")
     parser.add_argument("--eval-manifest", required=True)
     parser.add_argument("--feature-store", required=True)
-    parser.add_argument("--lora-checkpoint", required=True)
+    parser.add_argument("--checkpoint", "--lora-checkpoint", required=True)
+    parser.add_argument("--limit", type=int, help="Generate only the first N manifest rows.")
     parser.add_argument("--output-dir", default="outputs/project-ablation")
     parser.add_argument("--model", default="nvidia/AnyFlow-FAR-Wan2.1-1.3B-Diffusers")
     parser.add_argument("--frames", type=int, default=25)
@@ -250,7 +243,7 @@ def parse_args():
     parser.add_argument("--width", type=int, default=448)
     parser.add_argument("--steps", type=int, default=4)
     parser.add_argument("--top-k", type=int, default=3)
-    parser.add_argument("--condition-scale", type=float, default=1.0)
+    parser.add_argument("--condition-scale", type=float, default=0.05)
     parser.add_argument(
         "--enable-token-lora",
         action="store_true",
@@ -278,7 +271,14 @@ def main():
     args = parse_args()
     if args.num_partitions < 1 or not 0 <= args.partition_index < args.num_partitions:
         raise ValueError("partition-index must be in [0, num-partitions)")
-    rows = read_jsonl(args.eval_manifest)[args.partition_index :: args.num_partitions]
+    if args.top_k < 1:
+        raise ValueError("--top-k must be positive")
+    if args.limit is not None and args.limit < 1:
+        raise ValueError("--limit must be positive")
+    rows = read_jsonl(args.eval_manifest)[: args.limit]
+    if not rows:
+        raise ValueError("the evaluation manifest is empty")
+    rows = rows[args.partition_index :: args.num_partitions]
     if args.shuffle_audio_reference_offset and args.variants != ["B3"]:
         raise ValueError("shuffled-condition diagnosis must be generated with --variants B3")
     output_dir = Path(args.output_dir)

@@ -79,3 +79,17 @@ def test_shifted_condition_row_rotates_without_changing_target_order():
     assert MODULE.shifted_condition_row(rows, 0, 1)["sample_id"] == "b"
     assert MODULE.shifted_condition_row(rows, 2, 1)["sample_id"] == "a"
     assert MODULE.shifted_condition_row(rows, 1, 0)["sample_id"] == "b"
+
+
+def test_release_scale_and_legacy_checkpoint_option(monkeypatch):
+    import sys
+
+    for option in ("--checkpoint", "--lora-checkpoint"):
+        monkeypatch.setattr(sys, "argv", [
+            "generate", "--eval-manifest", "test.jsonl", "--feature-store", "cache",
+            option, "release",
+        ])
+        args = MODULE.parse_args()
+        assert args.checkpoint == "release"
+        assert args.condition_scale == 0.05
+        assert not args.enable_token_lora

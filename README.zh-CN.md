@@ -1,120 +1,66 @@
 # MUGen-VR
 
-基于 AnyFlow 的多模态条件 Token 注入与检索增强视频生成。
+[English](README.md) · [条件模块权重](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) · [视频对比](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation) · [逐视频分数](hf_space/pairs.csv)
 
-[English](README.md)
+MUGen-VR 是一个检索增强的图生视频实验框架。固定提示词、首帧和随机种子，比较冻结的 AnyFlow-FAR 在接入多模态条件模块前后的输出。
 
-[Hugging Face 模型](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) | [评测 Space](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation)
+ImageBind 编码文本、图像和音频。融合后的查询向量从 InternVideo2 视频库中检索 3 个参考视频。条件模块将 3 个融合 token、4 个参考 token 和 8 个时序音频 token 投影到 4096 维 UMT5 空间，拼接到 `prompt_embeds` 后。公开条件模块约有 3280 万个参数。音频参与视觉生成，输出为无声 MP4。
 
-MUGen-VR 融合 ImageBind 的文本、图像和音频特征，以及 InternVideo2 的视频特征。可训练的条件模块生成三个融合 Token、四个检索参考 Token 和八个时序音频 Token，将它们投影到 UMT5 embedding 空间后，直接追加到 AnyFlow 的 `prompt_embeds`。AnyFlow 主干保持冻结。
+[![MUGen-VR 架构](docs/assets/mugen-vr-architecture.jpeg)](docs/assets/mugen-vr-architecture.jpeg)
 
-## 架构
+## 40 对视频的评测结果
 
-<p align="center">
-  <a href="docs/assets/mugen-vr-architecture.jpeg">
-    <img
-      src="docs/assets/mugen-vr-architecture.jpeg"
-      alt="MUGen-VR 架构：冻结的多模态表示、可训练的条件融合与检索模块，以及 AnyFlow 视频生成"
-      width="100%"
-    >
-  </a>
-</p>
+在 40 个 MSR-VTT 留出样本上，三个一致性维度的均值小幅上升，美学质量和成像质量的均值下降。五项差值的配对 95% 置信区间均包含零，整体质量收益仍有待验证。本次使用单一生成种子 42，条件强度 0.05 由验证集选定。
 
-核心组件：
+| VBench 维度 | AnyFlow | MUGen-VR | 平均差值 | 差值的 95% 置信区间 | 改善样本 |
+|---|---:|---:|---:|---:|---:|
+| 主体一致性 | 0.88328 | 0.88596 | +0.00268 | [-0.00577, +0.01137] | 22/40 |
+| 运动平滑度 | 0.98201 | 0.98248 | +0.00046 | [-0.00039, +0.00129] | 25/40 |
+| 时序抗闪烁 | 0.96963 | 0.96978 | +0.00014 | [-0.00097, +0.00125] | 21/40 |
+| 美学质量 | 0.46403 | 0.45944 | -0.00458 | [-0.01705, +0.00548] | 18/40 |
+| 成像质量 | 0.54485 | 0.53668 | -0.00817 | [-0.01868, +0.00275] | 18/40 |
 
-- `HierarchicalConditionFusion`：将文本、图像和音频特征映射为三个条件 Token。
-- `ReferenceAdapter`：将 top-k 检索视频聚合为四个带分数感知的参考 Token。
-- `MultimodalConditioner`：加入模态/类型 embedding，并将全部 15 个 Token 投影到 4096 维。
-- `ConditionBundle`：承载规范化 prompt、图像、音频、参考视频、模态 mask 和追踪元数据。
-- `AnyFlowVideoGenerator`：通过直接注入 `prompt_embeds` 消费条件 bundle。
+差值为 MUGen-VR 减去冻结的 AnyFlow，各项均为分数越高越好。视频演示选取**主体一致性涨幅最大的 8 对**。[逐样本 CSV](hf_space/pairs.csv) 覆盖全部 40 对，另见[实验协议](docs/experiments.md)和[汇总结果](reports/project-final/final-report.json)。
 
-## 重点一致性结果
+## 用 CPU 复算表格
 
-评测使用 40 个固定的 MSR-VTT held-out 视频片段，生成 seed 为 42，条件 scale 在独立验证集上选择。所有指标均基于解码后的 MP4 文件，并使用官方 VBench 维度评测器计算。
-
-| 指标 | 冻结 AnyFlow | MUGen-VR | 变化 |
-|---|---:|---:|---:|
-| Subject consistency | 0.88328 | **0.88596** | **+0.00268** |
-| Motion smoothness | 0.98201 | **0.98248** | **+0.00046** |
-| Temporal flickering | 0.96963 | **0.96978** | **+0.00014** |
-
-条件路径使 subject consistency 误差相对冻结主干降低 `2.29%`，同时提升了两个报告中的时序一致性维度。默认推理路径只增加项目自有的条件模块，并保持 AnyFlow 冻结。在单张 RTX 3090 上，峰值推理显存为 `15.61 GiB`。
-
-评测协议和命令见 [docs/experiments.md](docs/experiments.md)。
-
-## 安装
+使用 Python 3.10 及以上版本和 Bash。复算只需要 NumPy 与仓库中的 CSV。
 
 ```bash
-conda create -n mugen python=3.10 -y
-conda activate mugen
-pip install -e .
-python -m pytest -q
+git clone https://github.com/TomLjm/MUGen-VR.git
+cd MUGen-VR
+python -m pip install "numpy>=1.24"
+PYTHONPATH=src python scripts/eval/build_paired_report.py \
+  --from-csv hf_space/pairs.csv --output outputs/paired-report.json
 ```
 
-CPU 测试不会下载模型权重。完整训练和生成需要本地准备上游仓库及 checkpoint，具体列表见 [`third_party/manifest.yaml`](third_party/manifest.yaml)。
+## 验证公开权重
 
-## 数据与特征
-
-MUGen-VR 不分发 MSR-VTT 原始媒体或第三方缓存特征。请先构建本地 manifest，再提取带版本信息的 `safetensors + JSONL` 特征 shard：
+在仓库根目录执行以下命令。检查脚本使用公开权重和模拟特征，在 CPU 上验证检索、15 个条件 token 的投影和拼接。预期输出形状为 `(1, 15, 4096)` 和 `(1, 527, 4096)`。
 
 ```bash
-python scripts/prepare_data/build_msrvtt_manifest.py --help
-python scripts/extract_features/extract_real_features.py \
-  --manifest data/msrvtt/media_manifest.jsonl \
-  --output cache/features/msrvtt-real-v1 \
-  --resume
+python -m pip install torch numpy safetensors huggingface_hub
+hf download TomLjm/MUGen-VR-AnyFlow-Conditioner --local-dir checkpoints/conditioner
+PYTHONPATH=src python scripts/infer/check_conditioner.py --checkpoint checkpoints/conditioner
 ```
 
-数据划分按 `video_id` 隔离。参考视频检索会排除查询视频本身及媒体哈希近重复样本。
+## 生成一组对比视频
 
-## 训练
-
-训练融合模块和参考适配器：
+先按[环境与参考库准备步骤](docs/experiments.md#prepare-a-local-gallery)安装生成依赖，准备 ImageBind、InternVideo2 和本地参考库。将示例路径换成自己的首帧和 WAV 文件。首次运行会加载 [NVIDIA AnyFlow-FAR](https://huggingface.co/nvidia/AnyFlow-FAR-Wan2.1-1.3B-Diffusers)。
 
 ```bash
-python scripts/train/train_fusion.py \
-  --config configs/training/fusion.yaml \
-  --feature-store cache/features/msrvtt-real-v1
+python scripts/demo/gradio_app.py \
+  --checkpoint checkpoints/conditioner \
+  --feature-store cache/features/msrvtt-real-temporal-v2 \
+  --prompt "A violinist plays on stage" \
+  --image inputs/first.jpg --audio inputs/music.wav \
+  --seed 42 --output-dir outputs/violin
 ```
 
-训练条件投影器（入口也支持可选的 cross-attention LoRA）：
+输出目录包含 `baseline.mp4`、`mugen.mp4` 和 `generation.json`。JSON 记录了参考视频描述、检索得分、门控权重和耗时。使用交互演示时，先执行 `pip install -e '.[serving]'`，再运行同一脚本，只传入 `--checkpoint` 和 `--feature-store`。
 
-```bash
-accelerate launch --num_processes 4 scripts/train/train_lora.py \
-  --config configs/training/lora_project.yaml \
-  --feature-store cache/features/msrvtt-real-v1 \
-  --fusion-checkpoint outputs/fusion-real-v1/best-seed-42.pt \
-  --output-dir outputs/mugen-conditioner
-```
+[批量评测与训练](docs/experiments.md#generate-the-evaluation-pairs)介绍了数据准备、时序音频特征、冻结骨干推理、LoRA 实验及 VBench 评测。运行 CPU 测试时，先执行 `python -m pip install -e '.[dev]'`，再执行 `python -m pytest -q`。
 
-checkpoint 包含优化器状态、随机数状态、特征版本和配置，可用于确定性断点续训。发布的推理配置只加载项目自有的条件模块权重，并保持 AnyFlow 冻结。
+## 许可和上游资源
 
-## Demo
-
-本地 Demo 并排运行 B0 和 B3，并展示检索参考、gating 权重和延迟：
-
-```bash
-python scripts/demo/gradio_app.py --help
-```
-
-在线 Space 是静态评测展示页，不运行持续 GPU 推理。
-
-## 仓库结构
-
-```text
-src/mugen/       项目自有 Python 包
-scripts/         数据、训练、推理、评测和发布入口
-configs/         可复现实验配置
-tests/           单元、集成和断点续训测试
-hf_space/        静态 B0/B3 评测展示页
-```
-
-## 使用范围
-
-- 音频条件用于控制视频 Token，不会合成输出音轨。
-- 检索使用单独授权的本地参考库。
-- 复现需要上游模型，这些模型不由本仓库重新分发。
-
-## 许可证
-
-项目自有代码采用 MIT 许可证。AnyFlow 和 ImageBind 仍受上游非商业使用限制约束。使用模型或生成资产前，请阅读 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+项目代码采用 [MIT 许可](LICENSE)。骨干模型、编码器和参考视频需要分别获取。AnyFlow 与 ImageBind 有非商业用途限制，详见[第三方许可说明](THIRD_PARTY_NOTICES.md)和[上游版本](third_party/manifest.yaml)。

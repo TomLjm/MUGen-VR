@@ -4,7 +4,6 @@ from typing import Optional
 import numpy as np
 import torch
 from PIL import Image
-from torchvision import transforms
 
 from ..base import BaseVideoGenerator
 from ...common.interfaces import ConditionBundle, GenerationResult
@@ -63,6 +62,8 @@ class AnyFlowVideoGenerator(BaseVideoGenerator):
             self.pipeline = None
 
     def _preprocess_image(self, image, height=None, width=None):
+        from torchvision import transforms
+
         height = height or self.height
         width = width or self.width
         transform = transforms.Compose([transforms.Resize([height, width]), transforms.ToTensor()])
@@ -148,6 +149,8 @@ class AnyFlowVideoGenerator(BaseVideoGenerator):
         tensors = []
         for frame in frames:
             if isinstance(frame, Image.Image):
+                from torchvision import transforms
+
                 tensors.append(transforms.ToTensor()(frame))
             else:
                 arr = np.asarray(frame)

@@ -13,7 +13,7 @@ from .retrieve_then_generate import ReferenceAdapter
 
 
 class MultimodalConditioner(nn.Module):
-    """Build three fusion tokens and four reference tokens for AnyFlow."""
+    """Build fusion and reference tokens with an optional temporal audio branch."""
 
     def __init__(
         self,

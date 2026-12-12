@@ -1,136 +1,92 @@
 # MUGen-VR
 
-[简体中文](README.zh-CN.md)
-Multimodal condition-token injection and retrieval-augmented video generation on AnyFlow.
+[简体中文](README.zh-CN.md) · [Conditioner weights](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) · [Video comparisons](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation) · [Per-video scores](hf_space/pairs.csv)
 
-[Hugging Face Model](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) | [Evaluation Space](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation)
+MUGen-VR is an experimental framework for retrieval-augmented image-to-video generation.
+It compares frozen AnyFlow-FAR with and without a learned multimodal conditioner
+under the same prompt, first frame and random seed.
 
-MUGen-VR combines ImageBind text, image, and audio features with InternVideo2 video
-features. A trainable conditioner produces three fusion tokens, four retrieved-reference
-tokens, and eight temporal audio tokens, projects them into the UMT5 embedding space,
-and appends them directly to AnyFlow `prompt_embeds`. The AnyFlow backbone remains frozen.
+ImageBind encodes the prompt, image and audio. A fused query retrieves three videos
+from an InternVideo2 gallery. The conditioner projects three fusion tokens, four
+reference tokens and eight temporal audio tokens into the 4,096-dimensional UMT5
+space and appends them to `prompt_embeds`. The released model has 32.8M trainable
+conditioner parameters. Audio guides the visuals and the generated MP4 is silent.
 
-## Architecture
+[![MUGen-VR architecture](docs/assets/mugen-vr-architecture.jpeg)](docs/assets/mugen-vr-architecture.jpeg)
 
-<p align="center">
-  <a href="docs/assets/mugen-vr-architecture.jpeg">
-    <img
-      src="docs/assets/mugen-vr-architecture.jpeg"
-      alt="MUGen-VR architecture: frozen multimodal representations, trainable condition fusion and retrieval, and AnyFlow video generation"
-      width="100%"
-    >
-  </a>
-</p>
+## What changed on 40 held-out videos?
 
-Core components:
+On these MSR-VTT inputs, three consistency scores increased slightly on average
+and both visual quality scores decreased. All five paired 95% intervals include
+zero. The experiment used one generation seed (42) and a validation-selected
+condition scale of 0.05. The results leave the overall quality effect uncertain.
 
-- `HierarchicalConditionFusion` maps text, image, and audio features to three condition tokens.
-- `ReferenceAdapter` aggregates top-k retrieved videos into four score-aware tokens.
-- `MultimodalConditioner` adds modality/type embeddings and projects all 15 tokens to 4096 dimensions.
-- `ConditionBundle` carries normalized prompt, image, audio, reference, mask, and trace metadata.
-- `AnyFlowVideoGenerator` consumes the bundle through direct `prompt_embeds` injection.
+| VBench dimension | AnyFlow | MUGen-VR | Mean Δ | 95% CI for Δ | Improved |
+|---|---:|---:|---:|---:|---:|
+| Subject consistency | 0.88328 | 0.88596 | +0.00268 | [-0.00577, +0.01137] | 22/40 |
+| Motion smoothness | 0.98201 | 0.98248 | +0.00046 | [-0.00039, +0.00129] | 25/40 |
+| Temporal flickering | 0.96963 | 0.96978 | +0.00014 | [-0.00097, +0.00125] | 21/40 |
+| Aesthetic quality | 0.46403 | 0.45944 | -0.00458 | [-0.01705, +0.00548] | 18/40 |
+| Imaging quality | 0.54485 | 0.53668 | -0.00817 | [-0.01868, +0.00275] | 18/40 |
 
-## Targeted Consistency Results
+Δ is the MUGen-VR score minus the frozen AnyFlow score. Higher is better for each
+dimension. The eight video pairs in the gallery were selected for the **largest
+increases in subject consistency**. The [CSV](hf_space/pairs.csv) covers all 40 pairs.
+See the [protocol](docs/experiments.md) and [machine-readable report](reports/project-final/final-report.json).
 
-Evaluation uses 40 fixed held-out MSR-VTT clips, generation seed 42, and a condition
-scale selected on a separate validation split. Metrics are computed from decoded MP4
-files with the official VBench dimension evaluators.
+## Recompute the table on CPU
 
-| Metric | Frozen AnyFlow | MUGen-VR | Change |
-|---|---:|---:|---:|
-| Subject consistency | 0.88328 | **0.88596** | **+0.00268** |
-| Motion smoothness | 0.98201 | **0.98248** | **+0.00046** |
-| Temporal flickering | 0.96963 | **0.96978** | **+0.00014** |
-
-The condition path reduces subject-consistency error by `2.29%` relative to the frozen
-backbone while also improving both reported temporal-consistency dimensions. The default
-inference path adds only the project-owned conditioner and keeps AnyFlow frozen. Peak
-inference memory is `15.61 GiB` on one RTX 3090.
-
-See [docs/experiments.md](docs/experiments.md) for the evaluation protocol and commands.
-
-## Installation
+Use Python 3.10+ and a Bash shell. This step requires only NumPy and the checked-in CSV.
 
 ```bash
-conda create -n mugen python=3.10 -y
-conda activate mugen
-pip install -e .
-python -m pytest -q
+git clone https://github.com/TomLjm/MUGen-VR.git
+cd MUGen-VR
+python -m pip install "numpy>=1.24"
+PYTHONPATH=src python scripts/eval/build_paired_report.py \
+  --from-csv hf_space/pairs.csv --output outputs/paired-report.json
 ```
 
-The CPU test suite does not download model weights. Full training and generation require
-local copies of the upstream repositories and checkpoints listed in
-[`third_party/manifest.yaml`](third_party/manifest.yaml).
+## Check the released conditioner
 
-## Data And Features
-
-MUGen-VR does not distribute MSR-VTT media or cached third-party features. Build a local
-manifest, then extract versioned `safetensors + JSONL` feature shards:
+Run from the repository root. This CPU check uses synthetic embeddings and the
+public weights. It checks retrieval, the 15-token projection and concatenation with
+a 512-position prompt. Expected shapes are `(1, 15, 4096)` and `(1, 527, 4096)`.
 
 ```bash
-python scripts/prepare_data/build_msrvtt_manifest.py --help
-python scripts/extract_features/extract_real_features.py \
-  --manifest data/msrvtt/media_manifest.jsonl \
-  --output cache/features/msrvtt-real-v1 \
-  --resume
+python -m pip install torch numpy safetensors huggingface_hub
+hf download TomLjm/MUGen-VR-AnyFlow-Conditioner --local-dir checkpoints/conditioner
+PYTHONPATH=src python scripts/infer/check_conditioner.py --checkpoint checkpoints/conditioner
 ```
 
-Splits are isolated by `video_id`. Reference retrieval excludes the query video and
-near-duplicate media hashes.
+## Generate a video pair
 
-## Training
-
-Train the fusion and reference modules:
+Follow the [GPU and gallery setup](docs/experiments.md#prepare-a-local-gallery)
+to install the generation dependencies and prepare ImageBind, InternVideo2 and a
+local feature store. Supply a prompt, an image and a WAV file. The first run loads
+[NVIDIA AnyFlow-FAR](https://huggingface.co/nvidia/AnyFlow-FAR-Wan2.1-1.3B-Diffusers).
 
 ```bash
-python scripts/train/train_fusion.py \
-  --config configs/training/fusion.yaml \
-  --feature-store cache/features/msrvtt-real-v1
+python scripts/demo/gradio_app.py \
+  --checkpoint checkpoints/conditioner \
+  --feature-store cache/features/msrvtt-real-temporal-v2 \
+  --prompt "A violinist plays on stage" \
+  --image inputs/first.jpg --audio inputs/music.wav \
+  --seed 42 --output-dir outputs/violin
 ```
 
-Train the condition projector (the entrypoint also supports optional cross-attention LoRA):
+The output directory contains `baseline.mp4`, `mugen.mp4` and `generation.json`
+with reference captions, scores, gate weights and timing. To use the interactive
+demo, install `pip install -e '.[serving]'` and pass only `--checkpoint` and
+`--feature-store` to the same script.
 
-```bash
-accelerate launch --num_processes 4 scripts/train/train_lora.py \
-  --config configs/training/lora_project.yaml \
-  --feature-store cache/features/msrvtt-real-v1 \
-  --fusion-checkpoint outputs/fusion-real-v1/best-seed-42.pt \
-  --output-dir outputs/mugen-conditioner
-```
+[Batch evaluation and training](docs/experiments.md#generate-the-evaluation-pairs)
+cover the dataset manifests, temporal audio features, frozen inference, optional
+LoRA experiments and VBench commands. Run the CPU tests with
+`python -m pip install -e '.[dev]'` followed by `python -m pytest -q`.
 
-Checkpoints include optimizer state, RNG state, feature versions, and configuration for
-deterministic resume. The released inference profile loads only project-owned conditioner
-weights and keeps AnyFlow frozen.
+## License and upstream assets
 
-## Demo
-
-The local demo runs B0 and B3 side by side and displays retrieved references, gating
-weights, and latency:
-
-```bash
-python scripts/demo/gradio_app.py --help
-```
-
-The hosted Space is a static evaluation viewer and does not run persistent GPU inference.
-
-## Repository Layout
-
-```text
-src/mugen/       project-owned Python package
-scripts/         data, training, inference, evaluation, and release entrypoints
-configs/         reproducible experiment configuration
-tests/           unit, integration, and resume tests
-hf_space/        static B0/B3 evaluation viewer
-```
-
-## Scope
-
-- Audio conditions control video tokens and do not synthesize an output soundtrack.
-- Retrieval uses a separately licensed local reference gallery.
-- Reproduction requires upstream models that are not redistributed by this repository.
-
-## License
-
-Project-owned code is released under MIT. AnyFlow and ImageBind retain non-commercial
-upstream restrictions. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before using
-the model or generated assets.
+Project code is [MIT licensed](LICENSE). Obtain the backbone, encoders and reference
+media separately. AnyFlow and ImageBind carry non-commercial restrictions.
+See [third-party notices](THIRD_PARTY_NOTICES.md) and the
+[source revisions](third_party/manifest.yaml).
