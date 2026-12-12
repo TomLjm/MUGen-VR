@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ from PIL import Image
 
 from mugen.common.interfaces import ConditionBundle
 from mugen.data.manifest import read_jsonl
+from mugen.evaluation.condition_controls import CONTROLS, build_controls, validate_gallery
 from mugen.generation.checkpoints import load_conditioner
 from mugen.generation.generators.anyflow_generator import AnyFlowVideoGenerator
 
@@ -23,9 +25,9 @@ TOKEN_GROUPS = ("full", "no-reference", "no-temporal")
 
 
 def variant_uses_lora(variant, enable_token_lora=False):
-    if variant not in VARIANTS:
+    if variant not in VARIANTS + CONTROLS:
         raise ValueError(f"unknown ablation variant: {variant}")
-    return variant in {"B2", "B3"} and enable_token_lora
+    return variant in ("B2", "B3", *CONTROLS) and enable_token_lora
 
 
 def select_condition_token_groups(bundles, selection):
@@ -73,7 +75,9 @@ def gather_reference_embeddings(gallery, indices):
 
 
 def apply_condition_scale(bundles, scale):
-    for variant in ("B2", "B3"):
+    for variant in ("B2", "B3", *CONTROLS):
+        if variant not in bundles:
+            continue
         tokens = bundles[variant].condition_tokens
         budget = min(1.0, 7.0 / tokens.shape[1])
         bundles[variant].condition_tokens = tokens * float(scale) * budget
@@ -95,6 +99,7 @@ class AblationGenerator:
         self.args = args
         self.tensors, self.records, self.feature_manifest = load_feature_store(args.feature_store)
         self.by_sample_id = {row["sample_id"]: index for index, row in enumerate(self.records)}
+        validate_gallery(self.records)
         self.generator = AnyFlowVideoGenerator(
             model_id=args.model,
             num_frames=args.frames,
@@ -120,11 +125,15 @@ class AblationGenerator:
             raise ValueError("the reference gallery requires at least one train row")
         self.gallery = self.tensors["video"][self.gallery_indices].to(self.generator.device)
 
-    def conditions(self, row, condition_row=None):
+    def conditions(self, row, condition_row=None, donor_row=None):
         condition_row = condition_row or row
         index = self.by_sample_id.get(row["sample_id"])
         if index is None:
             raise KeyError(f"evaluation sample is absent from feature store: {row['sample_id']}")
+        if index in self.gallery_indices:
+            raise ValueError("evaluation video overlaps the train gallery")
+        if self.records[index].get("video_id") not in (None, row.get("video_id")):
+            raise ValueError("manifest and feature store disagree on video ID")
         condition_index = self.by_sample_id.get(condition_row["sample_id"])
         if condition_index is None:
             raise KeyError(
@@ -168,25 +177,39 @@ class AblationGenerator:
                 reference_scores=None,
                 metadata={"sample_id": row["sample_id"]},
             )
-        retrieved = full.metadata.get("reference_indices")
-        reference_metadata = []
-        if isinstance(retrieved, torch.Tensor):
-            reference_metadata = [
-                {
-                    "sample_id": self.records[self.gallery_indices[int(reference_index)]]["sample_id"],
-                    "caption": self.records[self.gallery_indices[int(reference_index)]]["caption"],
-                }
-                for reference_index in retrieved[0]
-            ]
+        reference_metadata = self.reference_rows(full)
         no_audio_reference.condition_tokens = no_audio_reference.condition_tokens[:, :3]
         baseline = ConditionBundle(prompt=row["caption"], image=image)
         rewritten = ConditionBundle(prompt=rewrite_prompt(row["caption"], reference_metadata), image=image)
-        return {
-            "B0": baseline,
-            "B1": rewritten,
-            "B2": no_audio_reference,
-            "B3": full,
-        }, reference_metadata
+        bundles = {"B0": baseline, "B1": rewritten, "B2": no_audio_reference, "B3": full}
+        controls = [v for v in getattr(self.args, "variants", []) if v in CONTROLS]
+        if controls:
+            donor = donor_id = None
+            if "SWAP_AUDIO" in controls:
+                donor_id = donor_row["sample_id"]
+                donor_index = self.by_sample_id[donor_id]
+                donor = tuple(
+                    self.tensors[k][donor_index].unsqueeze(0).to(device)
+                    for k in ("audio", "audio_temporal")
+                )
+            bundles.update(build_controls(
+                self.conditioner, full, embeddings,
+                self.tensors["audio_temporal"][index].unsqueeze(0).to(device),
+                self.gallery, controls, donor, donor_id,
+            ))
+        full.metadata["conditioning_audio_path"] = condition_row.get("input_audio_path")
+        for name in controls:
+            if name != "ZERO15":
+                source = donor_row if name == "SWAP_AUDIO" else row
+                bundles[name].metadata["conditioning_audio_path"] = source.get("input_audio_path")
+        return bundles, reference_metadata
+
+    def reference_rows(self, bundle):
+        indices = bundle.metadata.get("reference_indices")
+        if indices is None:
+            return []
+        rows = [self.records[self.gallery_indices[int(i)]] for i in indices[0]]
+        return [{"sample_id": r["sample_id"], "caption": r["caption"]} for r in rows]
 
     def run_variant(self, row, variant, bundle, references, output_dir):
         lora_enabled = variant_uses_lora(variant, self.args.enable_token_lora)
@@ -219,8 +242,13 @@ class AblationGenerator:
             ),
             "caption": row["caption"],
             "input_audio_path": row["input_audio_path"],
+            "conditioning_audio_path": bundle.metadata.get("conditioning_audio_path"),
             "generated_video_path": str(video_path),
-            "references": references if variant == "B3" else [],
+            "references": self.reference_rows(bundle) if variant in CONTROLS else (
+                references if variant in {"B1", "B3"} else []
+            ),
+            "temporal_shift_windows": 4 if variant == "SHIFT_TIME" else 0,
+            "reference_weights_source": "matched_rank" if variant == "RANDOM_REF" else None,
             "gates": gates.tolist() if isinstance(gates, torch.Tensor) else None,
             "metrics": {
                 "latency_seconds": seconds,
@@ -261,7 +289,8 @@ def parse_args():
         default=0,
         help="Rotate audio and retrieved-reference sources for B3 counterfactual diagnosis.",
     )
-    parser.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
+    parser.add_argument("--variants", nargs="+", choices=VARIANTS + CONTROLS, default=list(VARIANTS))
+    parser.add_argument("--seed", type=int, help="Override all manifest seeds in this run.")
     parser.add_argument("--num-partitions", type=int, default=1)
     parser.add_argument("--partition-index", type=int, default=0)
     return parser.parse_args()
@@ -271,35 +300,65 @@ def main():
     args = parse_args()
     if args.num_partitions < 1 or not 0 <= args.partition_index < args.num_partitions:
         raise ValueError("partition-index must be in [0, num-partitions)")
+    if len(set(args.variants)) != len(args.variants):
+        raise ValueError("variants must be unique")
     if args.top_k < 1:
         raise ValueError("--top-k must be positive")
     if args.limit is not None and args.limit < 1:
         raise ValueError("--limit must be positive")
-    rows = read_jsonl(args.eval_manifest)[: args.limit]
+    manifest = read_jsonl(args.eval_manifest)
+    if args.seed is not None:
+        manifest = [dict(row, generation_seed=args.seed) for row in manifest]
+    if set(args.variants).intersection(CONTROLS):
+        if args.shuffle_audio_reference_offset or args.condition_token_groups != "full":
+            raise ValueError("controls require matched B3 with full token groups")
+        if "SWAP_AUDIO" in args.variants and len(manifest) < 2:
+            raise ValueError("SWAP_AUDIO requires at least two manifest rows")
+    for key in ("pair_id", "video_id", "sample_id"):
+        if len({row[key] for row in manifest}) != len(manifest):
+            raise ValueError(f"duplicate {key} in evaluation manifest")
+    rows = manifest[: args.limit]
     if not rows:
         raise ValueError("the evaluation manifest is empty")
-    rows = rows[args.partition_index :: args.num_partitions]
+    row_numbers = range(args.partition_index, len(rows), args.num_partitions)
+    if args.shuffle_audio_reference_offset and args.shuffle_audio_reference_offset % len(manifest) == 0:
+        raise ValueError("shuffle offset must change the condition source")
     if args.shuffle_audio_reference_offset and args.variants != ["B3"]:
         raise ValueError("shuffled-condition diagnosis must be generated with --variants B3")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Limit and worker index can change when resuming. Donors use the full manifest.
+    settings = {k: v for k, v in vars(args).items() if k not in {"limit", "partition_index", "variants"}}
+    settings["manifest_hash"] = hashlib.sha256(Path(args.eval_manifest).read_bytes()).hexdigest()
+    run_config = output_dir / "run.json"
+    if run_config.exists():
+        if json.loads(run_config.read_bytes()) != settings:
+            raise ValueError("generation settings changed, use a fresh output directory")
+    elif any(output_dir.glob("results-part-*.jsonl")):
+        raise ValueError("unversioned results found, use a fresh output directory")
+    else:
+        temporary = output_dir / f"run-{args.partition_index}.tmp"
+        temporary.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        temporary.replace(run_config)
     result_path = output_dir / f"results-part-{args.partition_index}.jsonl"
     complete = set()
     if result_path.exists():
         with result_path.open("r", encoding="utf-8") as handle:
-            complete = {
-                (row["pair_id"], row["variant"])
-                for line in handle
-                if line.strip()
-                for row in [json.loads(line)]
-            }
+            for line in handle:
+                if line.strip():
+                    record = json.loads(line)
+                    if not Path(record["generated_video_path"]).is_file():
+                        raise ValueError("result log points to missing media, use a fresh directory")
+                    complete.add((record["pair_id"], record["variant"]))
     backend = AblationGenerator(args)
     with result_path.open("a", encoding="utf-8") as handle:
-        for row_index, row in enumerate(rows):
+        for row_index in row_numbers:
+            row = manifest[row_index]
             condition_row = shifted_condition_row(
-                rows, row_index, args.shuffle_audio_reference_offset
+                manifest, row_index, args.shuffle_audio_reference_offset
             )
-            bundles, references = backend.conditions(row, condition_row=condition_row)
+            donor = shifted_condition_row(manifest, row_index, 1)
+            bundles, references = backend.conditions(row, condition_row=condition_row, donor_row=donor)
             bundles = apply_condition_scale(bundles, args.condition_scale)
             bundles = select_condition_token_groups(bundles, args.condition_token_groups)
             for variant in args.variants:

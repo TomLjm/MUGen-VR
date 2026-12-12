@@ -1,6 +1,6 @@
 # MUGen-VR
 
-[English](README.md) · [条件模块权重](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) · [视频对比](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation) · [逐视频分数](hf_space/pairs.csv)
+[English](README.md) · [条件模块权重](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) · [视频对比](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation) · [逐视频分数](hf_space/pairs.csv) · [CPU 实跑与消融指南](docs/diagnostics.zh-CN.md)
 
 MUGen-VR 是一个检索增强的图生视频实验框架。固定提示词、首帧和随机种子，比较冻结的 AnyFlow-FAR 在接入多模态条件模块前后的输出。
 

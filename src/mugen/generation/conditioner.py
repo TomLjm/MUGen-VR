@@ -72,6 +72,7 @@ class MultimodalConditioner(nn.Module):
         reference_top_k: int = 3,
         reference_exclude_indices: Optional[torch.Tensor] = None,
         metadata: Optional[Dict] = None,
+        pool_reference_tokens: bool = False,
     ) -> ConditionBundle:
         fusion_inputs = {
             name: (modality_embeddings.get(name), None)
@@ -91,18 +92,28 @@ class MultimodalConditioner(nn.Module):
                 torch.nn.functional.normalize(reference_gallery.float(), dim=-1).T
             )
             if reference_exclude_indices is not None:
-                for batch_index, gallery_index in enumerate(reference_exclude_indices.tolist()):
-                    if gallery_index >= 0:
-                        scores[batch_index, gallery_index] = -torch.inf
-            reference_scores, retrieved_indices = scores.topk(
-                min(int(reference_top_k), reference_gallery.shape[0]), dim=-1
-            )
+                excluded = reference_exclude_indices.to(device=scores.device, dtype=torch.long)
+                if excluded.ndim == 1:
+                    excluded = excluded[:, None]
+                if excluded.ndim != 2 or excluded.shape[0] != scores.shape[0]:
+                    raise ValueError("expected exclusion indices of shape [batch] or [batch, slots]")
+                rows, slots = torch.where(excluded >= 0)
+                scores[rows, excluded[rows, slots]] = -torch.inf
+            k = min(int(reference_top_k), scores.shape[1])
+            if reference_exclude_indices is not None:
+                k = min(k, int(torch.isfinite(scores).sum(dim=1).min()))
+            if k < 1:
+                raise ValueError("no eligible references remain in the gallery")
+            reference_scores, retrieved_indices = scores.topk(k, dim=-1)
             reference_embeddings = reference_gallery[retrieved_indices]
 
         reference_tokens = None
         if reference_embeddings is not None:
             reference_tokens = self.reference_adapter(reference_embeddings, reference_scores)
-            fusion_inputs["reference"] = (reference_tokens.mean(dim=1), None)
+            pooled = reference_tokens.mean(dim=1)
+            fusion_inputs["reference"] = (pooled, None)
+            if pool_reference_tokens:
+                reference_tokens = pooled.unsqueeze(1).expand_as(reference_tokens)
         _, gate_weights, fusion_tokens = self.fusion(
             fusion_inputs, return_weights=True, return_tokens=True
         )
@@ -153,6 +164,9 @@ class MultimodalConditioner(nn.Module):
                 **(metadata or {}),
                 "gate_weights": gate_weights.detach().cpu(),
                 "condition_token_count": condition_tokens.shape[1],
+                "reference_scores": None
+                if reference_scores is None
+                else torch.as_tensor(reference_scores).detach().cpu(),
                 "reference_indices": None
                 if retrieved_indices is None
                 else retrieved_indices.detach().cpu(),

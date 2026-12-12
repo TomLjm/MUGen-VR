@@ -6,16 +6,18 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import json
+from pathlib import Path
 
 from mugen.data.manifest import read_jsonl, write_jsonl
 
 
-def select_rows(rows, sample_count, generation_seed):
+def select_rows(rows, sample_count, generation_seed, split="test"):
     candidates = [
-        row for row in rows if row.get("split") == "test" and row.get("status") == "ok"
+        row for row in rows if row.get("split") == split and row.get("status") == "ok"
     ]
-    if not 30 <= sample_count <= 50:
-        raise ValueError("project evaluation requires 30-50 held-out samples")
+    if split not in {"val", "test"} or sample_count < 2:
+        raise ValueError("select at least two validation or test videos")
     if len(candidates) < sample_count:
         raise ValueError(f"only {len(candidates)} valid held-out rows")
     ranked = sorted(
@@ -54,7 +56,10 @@ def select_cases(rows, case_count):
 
 def main():
     parser = argparse.ArgumentParser(description="Build practical MUGen project evaluation manifests")
-    parser.add_argument("--media-manifest", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--media-manifest")
+    source.add_argument("--feature-store", type=Path, help="Use only rows with cached features.")
+    parser.add_argument("--split", choices=["val", "test"], default="test")
     parser.add_argument("--output", default="data/msrvtt/project_eval_40.jsonl")
     parser.add_argument("--case-output", default="data/msrvtt/project_cases_8.jsonl")
     parser.add_argument("--samples", type=int, default=40)
@@ -62,8 +67,19 @@ def main():
     parser.add_argument("--cases", type=int, default=8)
     parser.add_argument("--generation-seed", type=int, default=42)
     args = parser.parse_args()
-    rows = read_jsonl(args.media_manifest)
+    if args.feature_store:
+        manifest = json.loads((args.feature_store / "manifest.json").read_bytes())
+        rows = [
+            row for shard in manifest["shards"]
+            for row in read_jsonl(args.feature_store / shard["metadata"])
+        ]
+        if len(rows) != manifest["rows"] or manifest["feature_source"] != "real":
+            raise ValueError("expected a complete real feature store")
+    else:
+        rows = read_jsonl(args.media_manifest)
     if args.pairs_csv:
+        if args.split != "test":
+            parser.error("--pairs-csv is reserved for test IDs")
         with open(args.pairs_csv, encoding="utf-8", newline="") as handle:
             video_ids = {row["video_id"] for row in csv.DictReader(handle)}
         rows = [row for row in rows if row["video_id"] in video_ids]
@@ -71,8 +87,8 @@ def main():
         missing = sorted(video_ids - set(valid))
         if missing or len(valid) != args.samples or len(valid) != len(video_ids):
             raise ValueError(f"expected {args.samples} unique matched test videos, missing: {missing}")
-    selected = select_rows(rows, args.samples, args.generation_seed)
-    cases = select_cases(selected, args.cases)
+    selected = select_rows(rows, args.samples, args.generation_seed, args.split)
+    cases = select_cases(selected, args.cases) if len(selected) >= args.cases else selected
     write_jsonl(selected, args.output)
     write_jsonl(cases, args.case_output)
     print(

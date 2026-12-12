@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train MUGen condition tokens and AnyFlow cross-attention LoRA adapters."""
+"""Train MUGen condition tokens with optional AnyFlow cross-attention LoRA."""
 
 from __future__ import annotations
 
@@ -9,28 +9,30 @@ import math
 import random
 from pathlib import Path
 
-import av
 import numpy as np
 import torch
 import torch.nn.functional as F
-from omegaconf import OmegaConf
 
-from mugen.data.feature_store import load_feature_store
 from mugen.generation.conditioner import MultimodalConditioner
+from mugen.evaluation.condition_controls import validate_gallery
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="AnyFlow multimodal condition-token LoRA training")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="configs/training/lora.yaml")
     parser.add_argument("--feature-store")
     parser.add_argument("--fusion-checkpoint")
     parser.add_argument("--output-dir")
     parser.add_argument("--max-steps", type=int)
+    parser.add_argument(
+        "--conditioner-only", action="store_true",
+        help="Keep AnyFlow frozen without LoRA, matching the public inference profile.",
+    )
     parser.add_argument("--resume-from")
     parser.add_argument(
         "--reset-optimizer",
         action="store_true",
-        help="Load LoRA/conditioner weights but start a fresh optimizer and step counter.",
+        help="Load the selected weights with a fresh optimizer and step counter.",
     )
     return parser.parse_args()
 
@@ -66,6 +68,8 @@ def cross_attention_lora_config(rank: int, alpha: int):
 
 
 def decode_video(path: str, num_frames: int, height: int, width: int) -> torch.Tensor:
+    import av
+
     decoded = []
     with av.open(path) as container:
         for frame in container.decode(video=0):
@@ -231,7 +235,10 @@ def build_condition_tokens(
     gallery_indices = torch.as_tensor(reference_gallery_indices, dtype=torch.long)
     gallery_positions = {int(value): position for position, value in enumerate(gallery_indices)}
     exclude_indices = torch.tensor(
-        [gallery_positions.get(int(index), -1) for index in condition_indices],
+        [
+            [gallery_positions.get(int(target), -1), gallery_positions.get(int(source), -1)]
+            for target, source in zip(indices, condition_indices)
+        ],
         device=device,
     )
     embeddings = {
@@ -299,6 +306,7 @@ def forward_loss(
     condition_scale=1.0,
     counterfactual=False,
     generator=None,
+    negative_pool=None,
 ):
     clean = encode_latents(
         pipeline,
@@ -320,7 +328,8 @@ def forward_loss(
     if counterfactual:
         if generator is None:
             raise ValueError("counterfactual training requires a random generator")
-        mismatched = sample_mismatched_indices(batch, reference_gallery_indices, generator)
+        pool = reference_gallery_indices if negative_pool is None else negative_pool
+        mismatched = sample_mismatched_indices(batch, pool, generator)
         target_batch += list(batch)
         condition_indices += mismatched
     condition_tokens = build_condition_tokens(
@@ -383,16 +392,22 @@ def save_checkpoint(
     metrics,
     optimizer,
 ):
-    from peft import get_peft_model_state_dict
+    from omegaconf import OmegaConf
 
     checkpoint_dir = output_dir / f"checkpoint-{step}"
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    transformer = accelerator.unwrap_model(pipeline.transformer)
-    pipeline.save_lora_weights(
-        checkpoint_dir,
-        transformer_lora_layers=get_peft_model_state_dict(transformer),
-        safe_serialization=True,
-    )
+    if config.training.conditioner_only:
+        if (checkpoint_dir / "pytorch_lora_weights.safetensors").exists():
+            raise FileExistsError("choose a clean output directory for conditioner-only training")
+    else:
+        from peft import get_peft_model_state_dict
+
+        transformer = accelerator.unwrap_model(pipeline.transformer)
+        pipeline.save_lora_weights(
+            checkpoint_dir,
+            transformer_lora_layers=get_peft_model_state_dict(transformer),
+            safe_serialization=True,
+        )
     torch.save(accelerator.get_state_dict(conditioner), checkpoint_dir / "conditioner.pt")
     (checkpoint_dir / "training_state.json").write_text(
         json.dumps(
@@ -419,15 +434,27 @@ def save_checkpoint(
 
 
 def main():
+    args = parse_args()
     from accelerate import Accelerator
     from accelerate.utils import DistributedDataParallelKwargs
     from diffusers import AnyFlowFARPipeline
+    from omegaconf import OmegaConf
 
-    args = parse_args()
+    from mugen.data.feature_store import load_feature_store
+
     config = OmegaConf.load(args.config)
+    config.training.conditioner_only = args.conditioner_only
+    if args.conditioner_only:
+        config.training.validation_condition_scale = 0.05
+        if args.resume_from and not args.reset_optimizer:
+            state = json.loads((Path(args.resume_from) / "training_state.json").read_bytes())
+            if not state["config"]["training"].get("conditioner_only", False):
+                raise ValueError("switching away from LoRA requires --reset-optimizer")
     feature_store = args.feature_store or config.data.feature_store
     fusion_checkpoint = args.fusion_checkpoint or config.model.fusion_checkpoint
     output_dir = Path(args.output_dir or config.training.output_dir)
+    if args.conditioner_only and not args.output_dir:
+        output_dir = output_dir.with_name(output_dir.name + "-conditioner-only")
     max_steps = args.max_steps or int(config.training.max_steps)
     accelerator = Accelerator(
         mixed_precision=str(config.training.mixed_precision),
@@ -440,9 +467,12 @@ def main():
     generator = torch.Generator().manual_seed(seed)
 
     tensors, records, feature_manifest = load_feature_store(feature_store)
+    validate_gallery(records)
     required = {"text", "image", "audio", "audio_temporal", "video"}
     if missing := required - set(tensors):
         raise ValueError(f"feature store is missing tensors: {sorted(missing)}")
+    # Audio sync selects training targets. The reference bank matches inference.
+    gallery_indices = torch.tensor([i for i, row in enumerate(records) if row["split"] == "train"])
     sync_scores = load_sync_scores(config.data.get("sync_audits", []))
     sync_threshold = float(config.data.get("sync_threshold", -float("inf")))
     if sync_scores:
@@ -451,8 +481,8 @@ def main():
     else:
         train_indices = torch.tensor([i for i, row in enumerate(records) if row["split"] == "train"])
         val_indices = torch.tensor([i for i, row in enumerate(records) if row["split"] == "val"])
-    if len(train_indices) < 2 or len(val_indices) < 1:
-        raise ValueError("LoRA training requires at least two train rows and one validation row")
+    if len(train_indices) < 2 or len(val_indices) < 1 or len(gallery_indices) < 3:
+        raise ValueError("need two training targets, one validation target and three train gallery rows")
     if accelerator.is_main_process:
         print(
             {
@@ -467,22 +497,23 @@ def main():
     pipeline.text_encoder.requires_grad_(False)
     pipeline.vae.requires_grad_(False)
     pipeline.transformer.requires_grad_(False)
-    if args.resume_from:
-        pipeline.load_lora_weights(
-            args.resume_from,
-            weight_name="pytorch_lora_weights.safetensors",
-            adapter_name="default",
-        )
-    else:
-        pipeline.transformer.add_adapter(
-            cross_attention_lora_config(int(config.model.lora.rank), int(config.model.lora.alpha))
-        )
-    pipeline.transformer.enable_gradient_checkpointing()
-    trainable_lora = [
-        name for name, parameter in pipeline.transformer.named_parameters() if parameter.requires_grad
-    ]
-    if not trainable_lora or any(".attn2." not in name for name in trainable_lora):
-        raise RuntimeError(f"LoRA parameter audit failed: {trainable_lora[:20]}")
+    if not args.conditioner_only:
+        if args.resume_from:
+            pipeline.load_lora_weights(
+                args.resume_from,
+                weight_name="pytorch_lora_weights.safetensors",
+                adapter_name="default",
+            )
+        else:
+            pipeline.transformer.add_adapter(
+                cross_attention_lora_config(int(config.model.lora.rank), int(config.model.lora.alpha))
+            )
+        pipeline.transformer.enable_gradient_checkpointing()
+        trainable_lora = [
+            name for name, parameter in pipeline.transformer.named_parameters() if parameter.requires_grad
+        ]
+        if not trainable_lora or any(".attn2." not in name for name in trainable_lora):
+            raise RuntimeError(f"LoRA parameter audit failed: {trainable_lora[:20]}")
 
     generator_dim = int(pipeline.text_encoder.config.d_model)
     conditioner = load_conditioner(
@@ -517,10 +548,15 @@ def main():
         ],
         weight_decay=float(config.training.weight_decay),
     )
-    pipeline.transformer, conditioner, optimizer = accelerator.prepare(
-        pipeline.transformer, conditioner, optimizer
-    )
-    pipeline.transformer.train()
+    if args.conditioner_only:
+        # The frozen model must still pass gradients back to the prompt tokens.
+        pipeline.transformer.to(accelerator.device)
+        conditioner, optimizer = accelerator.prepare(conditioner, optimizer)
+    else:
+        pipeline.transformer, conditioner, optimizer = accelerator.prepare(
+            pipeline.transformer, conditioner, optimizer
+        )
+    pipeline.transformer.train(not args.conditioner_only)
     conditioner.train()
     pipeline.vae.to(accelerator.device)
     pipeline.text_encoder.to(accelerator.device)
@@ -552,13 +588,14 @@ def main():
                     accelerator.device,
                     dtype,
                     chunks,
-                    train_indices,
+                    gallery_indices,
                     condition_scale=sample_condition_scale(
                         config.training.condition_scale_min,
                         config.training.condition_scale_max,
                         generator,
                     ),
                     counterfactual=True,
+                    negative_pool=train_indices,
                     generator=generator,
                 )
                 accelerator.backward(loss)
@@ -592,7 +629,7 @@ def main():
                                     accelerator.device,
                                     dtype,
                                     chunks,
-                                    train_indices,
+                                    gallery_indices,
                                     condition_scale=float(
                                         config.training.validation_condition_scale
                                     ),
@@ -601,7 +638,7 @@ def main():
                         val_loss = torch.stack(val_losses).mean()
                     val_loss = float(accelerator.gather(val_loss.detach()).mean())
                     event["validation_loss"] = val_loss
-                    pipeline.transformer.train()
+                    pipeline.transformer.train(not args.conditioner_only)
                     conditioner.train()
                     accelerator.wait_for_everyone()
                     if accelerator.is_main_process:

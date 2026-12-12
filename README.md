@@ -1,6 +1,6 @@
 # MUGen-VR
 
-[简体中文](README.zh-CN.md) · [Conditioner weights](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) · [Video comparisons](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation) · [Per-video scores](hf_space/pairs.csv)
+[简体中文](README.zh-CN.md) · [Conditioner weights](https://huggingface.co/TomLjm/MUGen-VR-AnyFlow-Conditioner) · [Video comparisons](https://huggingface.co/spaces/TomLjm/MUGen-VR-Evaluation) · [Per-video scores](hf_space/pairs.csv) · [CPU diagnostics and controlled comparisons (中文)](docs/diagnostics.zh-CN.md)
 
 MUGen-VR is an experimental framework for retrieval-augmented image-to-video generation.
 It compares frozen AnyFlow-FAR with and without a learned multimodal conditioner

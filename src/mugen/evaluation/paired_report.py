@@ -60,17 +60,16 @@ def pair_scores(baseline, mugen, seed):
     return rows
 
 
-def summarize(rows, condition_scale, bootstrap_seed=42):
+def validate_pairs(rows):
     ids = [row["video_id"] for row in rows]
     if len(set(ids)) != len(rows) or len(rows) < 2:
         raise ValueError("expected at least two distinct videos and one row per video")
     if not all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", key) for key in ids):
         raise ValueError("video_id must be a plain identifier")
     seeds = {int(row["generation_seed"]) for row in rows}
-    if len(seeds) != 1 or not math.isfinite(condition_scale):
-        raise ValueError("expected one generation seed and a finite condition scale")
+    if len(seeds) != 1:
+        raise ValueError("expected one generation seed")
     rows = sorted(rows, key=lambda row: row["video_id"])
-    metrics = []
     for metric in DIMENSIONS:
         before = [float(row[f"{metric}_b0"]) for row in rows]
         after = [float(row[f"{metric}_b3"]) for row in rows]
@@ -79,6 +78,17 @@ def summarize(rows, condition_scale, bootstrap_seed=42):
                 float(row[f"{metric}_delta"]), b3 - b0, abs_tol=1e-12
             ):
                 raise ValueError(f"invalid {metric} scores for {row['video_id']}")
+    return rows, seeds.pop()
+
+
+def summarize(rows, condition_scale, bootstrap_seed=42):
+    rows, generation_seed = validate_pairs(rows)
+    if not math.isfinite(condition_scale):
+        raise ValueError("expected a finite condition scale")
+    metrics = []
+    for metric in DIMENSIONS:
+        before = [float(row[f"{metric}_b0"]) for row in rows]
+        after = [float(row[f"{metric}_b3"]) for row in rows]
         stats = paired_bootstrap_delta(after, before, seed=bootstrap_seed)
         metrics.append({
             "name": metric,
@@ -95,7 +105,7 @@ def summarize(rows, condition_scale, bootstrap_seed=42):
         "title": "Paired MSR-VTT evaluation",
         "protocol": {
             "samples": len(rows),
-            "generation_seed": seeds.pop(),
+            "generation_seed": generation_seed,
             "backbone": "frozen AnyFlow-FAR 1.3B",
             "condition_scale": condition_scale,
             "bootstrap": {
