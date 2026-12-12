@@ -88,7 +88,7 @@ With the serving extra installed, start the loopback-only Gradio app with
 `python scripts/demo/launch.py --assets ~/MUGen-VR --port 7860` in the new checkout.
 The asset root contains the old weights, gallery and upstream source trees.
 Use `--check` for resource discovery, `--example` for a real validation pair,
-`--probe` for the CPU probe or `--pilot` for the eight single-query controls.
+`--probe` for the CPU probe or `--pilot` for the nine single-query variants.
 See [custom inputs and port forwarding](README.zh-CN.md#用自己的素材生成对比视频).
 
 [Batch evaluation and training](docs/experiments.md#generate-the-evaluation-pairs)

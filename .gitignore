@@ -39,3 +39,4 @@ third_party/*/pretrained/
 third_party/*
 !third_party/manifest.yaml
 *.incomplete
+.venv-demo/

@@ -107,3 +107,13 @@ def test_inputs_and_preview_round_trip(tmp_path):
         assert pair.getpixel((100, 80))[0] < 5 and pair.getpixel((300, 80))[0] > 250
     with wave.open(str(extracted)) as check:
         assert check.getnframes() == 50000
+
+
+def test_encoder_offload_after_error(monkeypatch):
+    moves = []
+    model = SimpleNamespace(to=lambda device: moves.append(device), cpu=lambda: moves.append("cpu"))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: moves.append("empty"))
+    with pytest.raises(RuntimeError, match="decode"):
+        with DEMO.active_encoder(SimpleNamespace(model=model), "cuda", True):
+            raise RuntimeError("decode")
+    assert moves == ["cuda", "cpu", "empty"]

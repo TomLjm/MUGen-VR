@@ -126,3 +126,11 @@ python scripts/eval/audit_paired_seeds.py outputs/s*/pairs.csv --output outputs/
 ```
 
 对每个视频先平均多个种子下的配对差，再按视频做 10,000 次 bootstrap，另报每个种子的均值。区间以观察到的种子集合为条件。脚本拒绝重复种子和不一致的视频集合。主张检索有效时要报告匹配参考对随机参考的差异。主张音频可控时要报告时序干预结果。通用 VBench 维度作为画质与稳定性检查。
+
+## 追加对照 RANK_REF
+
+`python scripts/demo/launch.py --assets ~/MUGen-VR --pilot` 依次生成 B0、B3、ZERO15、NO_REF、RANDOM_REF、MEAN_REF、SWAP_AUDIO、SHIFT_TIME、RANK_REF。使用同一条验证样本、seed 42 和冻结的生成器。RANK_REF 保留原融合输入和原四个位置的均值，首位放均值，后三位分别加上按检索排名排列、去中心化的三个参考特征。投影后均值可能因 LayerNorm 改变。实验沿用同一套权重，默认 B3 保持原样。
+
+日志中的 `mae_vs_B3_255` 是与同一轮较早生成的 B3 比较，去掉首帧后对压缩前的 RGB 逐元素取平均绝对差，单位为 0 到 255 的像素值。只有本次进程中该样本已经生成相应对照时才会记录差异。它衡量画面变化幅度。判断变化是否符合输入仍需动作语义、音画对齐和盲评。比较 B0 与 ZERO15 可以检查附加位置本身的作用。
+
+在 24 GiB 显卡上，网页和命令行会在编码完成后将 ImageBind 和 InternVideo2 移回主存。网页一次处理一条请求。已有推理环境可执行 `python -m venv --system-site-packages .venv-demo`，然后执行 `.venv-demo/bin/python -m pip install 'gradio>=5.50,<6'`，用 `.venv-demo/bin/python` 启动网页。建议将 TMPDIR 指向空间充足的数据盘。

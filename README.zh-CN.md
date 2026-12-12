@@ -78,7 +78,7 @@ python scripts/demo/launch.py --assets ~/MUGen-VR \
 
 如未自动找到资源，可通过环境变量指定 `MUGEN_CKPT`、`ANYFLOW_MODEL`、`MUGEN_STORE`、`IMAGEBIND_CKPT` 和 `INTERNVIDEO_CKPT`。自选视频需要 InternVideo2 权重。自动检索只需已建好的参考库。原有[底层入口](scripts/demo/gradio_app.py)仍支持手动传参。
 
-在验证集上运行 `python scripts/demo/launch.py --assets ~/MUGen-VR --probe` 检查真实特征。再用 `--pilot` 替换 `--probe`，对一条验证视频生成[八组受控实验](docs/diagnostics.zh-CN.md)。两项检查均不更新模型。
+在验证集上运行 `python scripts/demo/launch.py --assets ~/MUGen-VR --probe` 检查真实特征。再用 `--pilot` 替换 `--probe`，对一条验证视频生成[九组受控实验](docs/diagnostics.zh-CN.md)。两项检查均不更新模型。
 
 [批量评测与训练](docs/experiments.md#generate-the-evaluation-pairs)介绍了数据准备、时序音频特征、冻结骨干推理、LoRA 实验及 VBench 评测。运行 CPU 测试时，先执行 `python -m pip install -e '.[dev]'`，再执行 `python -m pytest -q`。
 

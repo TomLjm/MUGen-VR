@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 import tempfile
@@ -28,6 +29,20 @@ def apply_condition_scale(bundle, scale):
     return bundle
 
 
+@contextmanager
+def active_encoder(encoder, device, offload):
+    """Stage at most one auxiliary encoder on the GPU alongside AnyFlow."""
+    if not offload:
+        yield
+        return
+    try:
+        encoder.model.to(device)
+        yield
+    finally:
+        encoder.model.cpu()
+        torch.cuda.empty_cache()
+
+
 class MUGenDemo:
     def __init__(self, args):
         from mugen.data.feature_store import load_feature_store
@@ -39,6 +54,11 @@ class MUGenDemo:
         self.video_encoder = None
         self.gallery, self.records = None, []
         self.imagebind = ImageBindEncoder(checkpoint_path=args.imagebind_checkpoint)
+        # Keep ImageBind and InternVideo2 off GPU between requests on 24 GiB cards.
+        self.offload = torch.cuda.get_device_properties(0).total_memory <= 25 * 2**30
+        if self.offload:
+            self.imagebind.model.cpu()
+            torch.cuda.empty_cache()
         self.generator = AnyFlowVideoGenerator(
             model_id=args.model,
             num_frames=args.frames,
@@ -79,7 +99,8 @@ class MUGenDemo:
             raise ValueError("Set INTERNVIDEO_CKPT or pass --internvideo-checkpoint for custom video.")
         if self.video_encoder is None:
             self.video_encoder = InternVideoEncoder(self.args.internvideo_checkpoint)
-        feature = self.video_encoder.encode_video(path).embedding.to(self.generator.device)
+        with active_encoder(self.video_encoder, self.generator.device, getattr(self, "offload", False)):
+            feature = self.video_encoder.encode_video(path).embedding.to(self.generator.device)
         expected = self.conditioner.reference_to_hidden.in_features
         if feature.shape != (1, expected):
             raise ValueError(f"Expected one {expected}-dimensional reference, got {feature.shape}")
@@ -138,7 +159,8 @@ class MUGenDemo:
             directory, image_path, audio_path, reference_video, audio_from_video, self.args.frames
         )
         image = Image.open(first).convert("RGB")
-        embeddings = self._features(text, first, waveform)
+        with active_encoder(self.imagebind, self.generator.device, getattr(self, "offload", False)):
+            embeddings = self._features(text, first, waveform)
         if reference_video:
             references, scores, metadata = self._custom_reference(reference_video)
             mode = "custom"
@@ -163,7 +185,7 @@ class MUGenDemo:
         full, seconds1 = self._render(bundle, seed, True)
         save_comparison(directory, baseline, full, waveform)
         runtime = {
-            "generation_seed": int(seed),
+            "generation_seed": int(seed), "offload_encoders": getattr(self, "offload", False),
             "baseline_seconds": seconds0, "full_seconds": seconds1,
             "peak_vram_gib": torch.cuda.max_memory_allocated() / 2**30,
             "condition_tokens": bundle.condition_tokens.shape[1],
@@ -248,7 +270,7 @@ def main():
     try:
         import gradio as gr
     except ImportError as exc:
-        raise RuntimeError("install the demo dependencies with: pip install -e '.[serving]'") from exc
+        raise RuntimeError("install Gradio 5.50 in your inference environment") from exc
     backend = MUGenDemo(args)
     default_mode = "Retrieve from the training gallery" if args.feature_store else "No reference"
     with gr.Blocks(title="MUGen-VR | Compare") as demo:
@@ -274,7 +296,7 @@ def main():
         diagnostics = gr.JSON(label="Reference selection, gates and timings")
         run.click(backend.generate, inputs=[text, image, audio, seed, video, audio_from_video],
                   outputs=[preview, baseline, full, details, diagnostics])
-    demo.queue().launch(server_name="127.0.0.1", server_port=args.port, share=False)
+    demo.queue(default_concurrency_limit=1).launch(server_name="127.0.0.1", server_port=args.port, share=False)
 
 
 if __name__ == "__main__":
