@@ -64,7 +64,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="Only list available resources.")
     modes.add_argument("--probe", action="store_true", help="Run the CPU probe on real cached rows.")
-    modes.add_argument("--pilot", action="store_true", help="Render eight controlled variants of one validation row.")
+    modes.add_argument("--pilot", action="store_true", help="Render nine controlled variants of one validation row.")
     modes.add_argument("--example", action="store_true", help="Run the demo with one validation item.")
     args, extra = parser.parse_known_args()
     if (args.pilot or args.example or args.check or args.probe) and extra:
@@ -108,7 +108,7 @@ def main():
         if args.pilot:
             run("eval/generate_project_ablation.py", *base, "--eval-manifest", manifest,
                 "--variants", "B0", "B3", "ZERO15", "NO_REF", "RANDOM_REF", "MEAN_REF",
-                "SWAP_AUDIO", "SHIFT_TIME", "--limit", 1, "--seed", 42, "--output-dir", folder)
+                "SWAP_AUDIO", "SHIFT_TIME", "RANK_REF", "--limit", 1, "--seed", 42, "--output-dir", folder)
             return
         row = json.loads(manifest.read_text(encoding="utf-8").splitlines()[0])
         extra = ["--prompt", row["caption"], "--image", row["image_path"],

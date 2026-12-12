@@ -63,11 +63,11 @@ def test_equal_length_interventions_and_metadata(tmp_path):
     assert torch.equal(bundles["RANDOM_REF"].metadata["reference_scores"],
                        bundles["B3"].metadata["reference_scores"])
     assert bundles["SWAP_AUDIO"].metadata["condition_source_sample_id"] == "9"
-    for name in ("SHIFT_TIME", "SWAP_AUDIO", "MEAN_REF"):
+    for name in ("SHIFT_TIME", "SWAP_AUDIO", "MEAN_REF", "RANK_REF"):
         assert backend.reference_rows(bundles[name]) == refs
     base = bundles["B3"].condition_tokens
     for name, slices in {
-        "MEAN_REF": (False, True, False),
+        "MEAN_REF": (False, True, False), "RANK_REF": (False, True, False),
         "SHIFT_TIME": (False, False, True), "SWAP_AUDIO": (True, False, True),
         "RANDOM_REF": (True, True, False), "NO_REF": (True, True, False),
     }.items():
@@ -232,3 +232,22 @@ def test_build_validation_manifest_from_cached_metadata_and_reject_media_leak(tm
     ])
     builder.main()
     assert {r["video_id"] for r in builder.read_jsonl(dest)} == {str(i) for i in range(8)}
+
+
+def test_ranked_preserves_fusion_and_tracks_reference_order():
+    model, t, _ = fixture()
+    refs = t["video"][:3].unsqueeze(0)
+    inputs = {k: v[:1] for k, v in t.items() if k in model.modalities}
+
+    def get_tokens(r, **kw):
+        return model("x", None, inputs, reference_embeddings=r, **kw).condition_tokens
+
+    baseline = get_tokens(refs)
+    ranked = get_tokens(refs, ranked_reference_tokens=True)
+    flipped = get_tokens(refs.flip(1), ranked_reference_tokens=True)
+    assert torch.equal(ranked[:, :3], baseline[:, :3])
+    assert torch.equal(ranked[:, 7:], baseline[:, 7:])
+    assert not torch.allclose(ranked[:, 4:7], flipped[:, 4:7])
+    assert torch.allclose(ranked[:, 3], flipped[:, 3], atol=1e-6)
+    with pytest.raises(ValueError, match="one reference"):
+        get_tokens(refs[:, :2], ranked_reference_tokens=True)

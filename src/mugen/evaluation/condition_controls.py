@@ -7,7 +7,7 @@ import torch
 from mugen.common.interfaces import ConditionBundle
 
 
-CONTROLS = ("NO_REF", "RANDOM_REF", "MEAN_REF", "SWAP_AUDIO", "SHIFT_TIME", "ZERO15")
+CONTROLS = ("NO_REF", "RANDOM_REF", "MEAN_REF", "SWAP_AUDIO", "SHIFT_TIME", "ZERO15", "RANK_REF")
 
 
 def validate_gallery(records):
@@ -79,6 +79,7 @@ def build_controls(model, matched, embeddings, temporal, gallery, names,
             reference_scores=None if indices is None else scores.to(gallery.device),
             metadata={"sample_id": sample_id, "condition_source_sample_id": audio_id},
             pool_reference_tokens=name == "MEAN_REF",
+            ranked_reference_tokens=name == "RANK_REF",
         )
         bundle.metadata["reference_indices"] = indices
         output[name] = bundle

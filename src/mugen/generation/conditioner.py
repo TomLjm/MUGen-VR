@@ -73,6 +73,7 @@ class MultimodalConditioner(nn.Module):
         reference_exclude_indices: Optional[torch.Tensor] = None,
         metadata: Optional[Dict] = None,
         pool_reference_tokens: bool = False,
+        ranked_reference_tokens: bool = False,
     ) -> ConditionBundle:
         fusion_inputs = {
             name: (modality_embeddings.get(name), None)
@@ -112,6 +113,21 @@ class MultimodalConditioner(nn.Module):
             reference_tokens = self.reference_adapter(reference_embeddings, reference_scores)
             pooled = reference_tokens.mean(dim=1)
             fusion_inputs["reference"] = (pooled, None)
+            if ranked_reference_tokens:
+                if pool_reference_tokens:
+                    raise ValueError("cannot combine ranked and pooled references")
+                # Keep the original aggregate in fusion and slot 0. Slots 1..K retain
+                # individual retrieved values, centered to keep the pre-projection mean.
+                individual = self.reference_adapter.output(
+                    self.reference_adapter.values(reference_embeddings)
+                )
+                if individual.ndim == 2:
+                    individual = individual.unsqueeze(0)
+                if individual.shape[1] != self.reference_adapter.num_tokens - 1:
+                    raise ValueError("RANK_REF needs exactly one reference per non-global slot")
+                center = pooled.unsqueeze(1)
+                residual = individual - individual.mean(dim=1, keepdim=True)
+                reference_tokens = torch.cat((center, center + residual), dim=1)
             if pool_reference_tokens:
                 reference_tokens = pooled.unsqueeze(1).expand_as(reference_tokens)
         _, gate_weights, fusion_tokens = self.fusion(

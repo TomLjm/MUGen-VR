@@ -67,6 +67,7 @@ def probe(model, store=None, count=16):
             "reference_input_cosine": pairwise_cosine(refs),
             "adapter_output_cosine": pairwise_cosine(adapted),
             "projected_ref_cosine": pairwise_cosine(base[:, 3:7]),
+            "ranked_ref_cosine": pairwise_cosine(controls["RANK_REF"].condition_tokens[:, 3:7]),
         }
         for name, bundle in controls.items():
             delta = (bundle.condition_tokens - base) * (0.05 * 7 / 15)

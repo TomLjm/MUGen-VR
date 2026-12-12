@@ -223,6 +223,16 @@ class AblationGenerator:
         result = self.generator.generate(bundle, seed=int(row["generation_seed"]))
         torch.cuda.synchronize()
         seconds = time.perf_counter() - start
+        # Measure the generated frames directly. Lossy MP4s can magnify tiny changes.
+        frames = result.video_frames[1:].float().cpu()
+        if getattr(self, "_pair", None) != row["pair_id"]:
+            self._pair, self._anchors = row["pair_id"], {}
+        distances = {
+            f"mae_vs_{key}_255": (frames - anchor).abs().mean().item() * 255
+            for key, anchor in self._anchors.items()
+        }
+        if variant in {"B0", "B3", "ZERO15"}:
+            self._anchors[variant] = frames
         video_path = output_dir / variant / f"{row['video_id']}.mp4"
         save_video(result.video_frames, video_path)
         gates = bundle.metadata.get("gate_weights")
@@ -251,6 +261,7 @@ class AblationGenerator:
             "reference_weights_source": "matched_rank" if variant == "RANDOM_REF" else None,
             "gates": gates.tolist() if isinstance(gates, torch.Tensor) else None,
             "metrics": {
+                **distances,
                 "latency_seconds": seconds,
                 "generated_fps": float(result.video_frames.shape[0] / seconds),
                 "peak_vram_gib": float(torch.cuda.max_memory_allocated() / 2**30),
@@ -302,6 +313,8 @@ def main():
         raise ValueError("partition-index must be in [0, num-partitions)")
     if len(set(args.variants)) != len(args.variants):
         raise ValueError("variants must be unique")
+    if "RANK_REF" in args.variants and args.top_k != 3:
+        raise ValueError("RANK_REF requires --top-k 3")
     if args.top_k < 1:
         raise ValueError("--top-k must be positive")
     if args.limit is not None and args.limit < 1:
